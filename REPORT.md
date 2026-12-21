@@ -351,6 +351,8 @@ python tools/fuzz_soundness.py --n 100                         # 随机程序 + 
 
 **阶段二：过程间、检查面扩展与健壮性。** 函数调用内联（`18`–`20`）；迭代加深（`21`–`22`，`refine` 结果带 `limit` 区分截断来源）；未初始化读取的 must/may 分析（`23`–`25`）；覆盖补全（`26`–`33`：for / do-while / break / continue / 三目 / `+=` / `++` / `%` / `||` / `!`）；`tools/fuzz_soundness.py` 随机对拍与两处自检修复；单元测试 21 → 45；`pyproject.toml` 打包。收尾：33 个程序、33 个检查点，精确率 0.583 → 1.000、召回率 1.000、0 个 `UNKNOWN`。
 
+**分工说明。** 阶段二的扩展方向（函数内联、迭代加深、未初始化检查、测试覆盖补全）主要由 AI 提出；测试的编写与问题的修正也主要由 AI 辅助完成。
+
 ---
 
-*参考：pycparser（<https://github.com/eliben/pycparser>）、Z3（<https://github.com/Z3Prover/z3>）；同类工具 Astrée、Infer、CPAchecker。本报告与代码均为作者原创。*
+*参考：pycparser（<https://github.com/eliben/pycparser>）、Z3（<https://github.com/Z3Prover/z3>）；同类工具 Astrée、Infer、CPAchecker。本报告与代码在作者主导下完成，AI 的参与见 §10。*
