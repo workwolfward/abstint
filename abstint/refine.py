@@ -23,6 +23,7 @@ class RefineResult:
     witness: dict | None = None
     reason: str = ""
     states: int = 0
+    limit: str = ""              # '' | 'unroll' | 'budget' | 'solver'
 
 
 def _pos(e, default_line=0) -> tuple[int, int]:
@@ -233,17 +234,18 @@ def refine(cfg: CFG, target_node: int, target_kind: str, target_line: int,
 
     stack = [(cfg.entry, init_env, init_pc, {cfg.entry: 1}, 0)]
     states = 0
-    truncated = False
+    trunc_limit = ""          # why exploration was cut: '' | 'unroll' | 'budget'
     solver_unknown = False
 
     def push(v, env2, pc2, visits, depth):
-        nonlocal truncated
+        nonlocal trunc_limit
         if depth + 1 > max_depth:
-            truncated = True
+            trunc_limit = "budget"
             return
         cnt = visits.get(v, 0) + 1
         if cnt > unroll:
-            truncated = True
+            if trunc_limit == "":
+                trunc_limit = "unroll"
             return
         nv = dict(visits)
         nv[v] = cnt
@@ -253,7 +255,7 @@ def refine(cfg: CFG, target_node: int, target_kind: str, target_line: int,
         node, env, pc, visits, depth = stack.pop()
         states += 1
         if states > max_states:
-            truncated = True
+            trunc_limit = "budget"
             break
         st = cfg.nodes[node]
 
@@ -358,9 +360,12 @@ def refine(cfg: CFG, target_node: int, target_kind: str, target_line: int,
             push(v, env, pc, visits, depth)
 
     if solver_unknown:
-        return RefineResult("UNKNOWN", None, "solver returned unknown", states)
-    if truncated:
+        return RefineResult("UNKNOWN", None, "solver returned unknown", states, "solver")
+    if trunc_limit == "budget":
         return RefineResult("UNKNOWN", None,
-                            "exploration truncated by the unroll=%d bound" % unroll, states)
+                            "exploration budget exhausted (max_states/max_depth)", states, "budget")
+    if trunc_limit == "unroll":
+        return RefineResult("UNKNOWN", None,
+                            "exploration truncated by the unroll=%d bound" % unroll, states, "unroll")
     return RefineResult("REFUTED", None,
                         "no counterexample; all feasible paths explored (unroll=%d)" % unroll, states)

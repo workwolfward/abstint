@@ -247,15 +247,80 @@ class CallTests(unittest.TestCase):
         self.assertIn("call depth", fr.error)
 
 
+class DeepeningTests(unittest.TestCase):
+    REFUTE_SRC = ("int main() { int a[16]; int i; int k; i = 0; k = 16; "
+                  "while (i < k) { a[i] = 0; i = i + 1; k = k - 1; } return 0; }")
+    CONFIRM_SRC = ("int main(int n) { int a[10]; int i; i = 0; "
+                   "while (i < n) { a[i] = 0; i = i + 1; } return 0; }")
+
+    def test_unroll_limit_is_reported(self):
+        cfg = build_cfg(self.REFUTE_SRC, "t.c")
+        res = analyze(cfg)
+        c = res.checks[0]
+        rr = refine(cfg, c.node, c.kind, c.line, c.col, unroll=8)
+        self.assertEqual((rr.outcome, rr.limit), ("UNKNOWN", "unroll"))
+
+    def test_deepening_refutes(self):
+        fr = analyze_source(self.REFUTE_SRC, "t.c", unroll=8, max_unroll=64)
+        c = fr.res.checks[0]
+        self.assertEqual(c.refine, "REFUTED")
+        self.assertIn("deepening", c.note)
+        self.assertIn("8 -> 16", c.note)
+
+    def test_deepening_confirms_with_witness(self):
+        fr = analyze_source(self.CONFIRM_SRC, "t.c", unroll=8, max_unroll=64)
+        c = fr.res.checks[0]
+        self.assertEqual(c.refine, "CONFIRMED")
+        self.assertEqual(c.witness, {"n": 11})
+        self.assertTrue(c.validated)
+
+    def test_deepening_stops_at_max_unroll(self):
+        fr = analyze_source(self.REFUTE_SRC, "t.c", unroll=8, max_unroll=8)
+        self.assertEqual(fr.res.checks[0].refine, "UNKNOWN")
+
+
+class UninitTests(unittest.TestCase):
+    def _checks(self, src, smt=False):
+        fr = analyze_source(src, "t.c", smt=smt)
+        self.assertIsNone(fr.error)
+        return fr.res.checks
+
+    def test_maybe_uninitialized(self):
+        cs = self._checks("int main(int y) { int x; if (y > 0) { x = 1; } return x; }",
+                          smt=True)
+        self.assertEqual([(c.kind, c.status) for c in cs], [("uninit", "WARNING")])
+        self.assertEqual(cs[0].verdict(), "bug")
+        self.assertEqual(cs[0].refine, "")   # uninit is not sent to the SMT refiner
+
+    def test_definitely_uninitialized(self):
+        cs = self._checks("int main() { int x; return x; }")
+        self.assertEqual([(c.kind, c.status, c.verdict()) for c in cs],
+                         [("uninit", "ERROR", "bug")])
+
+    def test_defined_before_use_is_silent(self):
+        self.assertEqual(self._checks("int main(int y) { int x; x = y + 1; return x; }"), [])
+
+    def test_parameters_are_defined(self):
+        self.assertEqual(self._checks("int main(int a) { return a + 1; }"), [])
+
+    def test_loop_read_before_write(self):
+        cs = self._checks("int main(int n) { int i; while (i < n) { i = 1; } return 0; }")
+        self.assertEqual([(c.kind, c.status) for c in cs], [("uninit", "WARNING")])
+
+    def test_callee_locals_start_undefined(self):
+        cs = self._checks("int f() { int t; return t; } int main() { return f(); }")
+        self.assertEqual([(c.kind, c.status) for c in cs], [("uninit", "ERROR")])
+
+
 class BenchTests(unittest.TestCase):
     def test_bench_summary(self):
         rows, summary, problems = run_bench(
             os.path.join(ROOT, "benchmarks"), verbose=False)
         self.assertEqual(problems, [])
         ab, rf = summary["abstract"], summary["refined"]
-        self.assertEqual((ab["TP"], ab["FP"], ab["FN"], ab["TN"]), (8, 7, 0, 4))
+        self.assertEqual((ab["TP"], ab["FP"], ab["FN"], ab["TN"]), (11, 8, 0, 4))
         self.assertEqual((rf["TP"], rf["FP"], rf["FN"], rf["TN"], rf["unknown"]),
-                         (8, 0, 0, 11, 0))
+                         (11, 0, 0, 12, 0))
         self.assertTrue(all(r["verdict"] == r["expect"] for r in rows))
 
 

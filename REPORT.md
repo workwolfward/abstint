@@ -8,28 +8,31 @@
 
 ## 摘要
 
-AbstInt 是一个约 2300 行的 Python 静态分析工具（含测试与 fuzz 工具约 2600 行），对一个 C 语言子集检查三类安全性：
+AbstInt 是一个约 2400 行的 Python 静态分析工具（含测试与 fuzz 工具约 2850 行），对一个 C 语言子集检查四类安全性：
 
 - 数组下标越界（`a[i]`、`a[i] = …`）
 - 整数除零 / 取模零（`/`、`%`）
 - `assert(expr)` 断言
+- 未初始化变量读取（独立的 must / may definedness 数据流分析）
 
 工具分两级：
 
 1. **抽象解释**（区间抽象域 + 阈值加宽 + 逐渐窄 + 条件精化）：能证明安全的直接判 `SAFE`；
 2. **SMT 精化**：对抽象解释给不出结论的告警，做**有界符号探索**并用 Z3 判定
    "是否存在一条可行路径真正触发该错误"——存在则 `CONFIRMED` 并给出具体输入（witness），
-   穷尽所有可行路径仍不存在则 `REFUTED`（划掉误报），展开被截断则 `UNKNOWN`。
+   穷尽所有可行路径仍不存在则 `REFUTED`（划掉误报）；展开界不够时**迭代加深**
+   （unroll 8 → 16 → 32 → 64 自动翻倍重试），到上限仍被截断则 `UNKNOWN`。
 
-在 20 个带真值标注的基准程序（19 个检查点：8 个真 bug、11 个安全点）上：
+在 25 个带真值标注的基准程序（23 个检查点：11 个真 bug、12 个安全点）上：
 
 | 配置 | TP | FP | FN | TN | Unknown | 精确率 | 召回率 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 仅抽象解释 | 8 | 7 | 0 | 4 | 0 | 0.533 | 1.000 |
-| 抽象解释 + SMT 精化 | 8 | 0 | 0 | 11 | 0 | 1.000 | 1.000 |
+| 仅抽象解释 | 11 | 8 | 0 | 4 | 0 | 0.579 | 1.000 |
+| 抽象解释 + SMT 精化（含迭代加深） | 11 | 0 | 0 | 12 | 0 | 1.000 | 1.000 |
 
-**精化把 7 个误报全部排除，没有引入漏报**；8 个真 bug 的 witness 全部通过内置具体解释器的复现验证。
-另有随机对拍（200 个随机程序 × 81 组输入）：`SAFE`/`REFUTED` 与具体执行零冲突。
+**精化把 8 个误报全部排除，没有引入漏报**：其中 9 个真 bug 带 witness 并经内置具体解释器复现，
+2 个未初始化读取由 definedness 分析判定。
+另有随机对拍（200 个随机程序 × 81 组输入、350 个检查点）：`SAFE`/`REFUTED` 与具体执行零冲突。
 
 ---
 
@@ -97,14 +100,14 @@ SMT 只对这些点做昂贵的判定。这正是 AbstInt 的结构。
 |---|---:|---|
 | `abstint/domain.py` | 257 | 区间格：join/meet/leq、区间算术、阈值 widening、narrowing |
 | `abstint/frontend.py` | 494 | 去注释、pycparser 解析、变量/数组/常量收集、CFG 构建、函数调用内联 |
-| `abstint/analysis.py` | 592 | 抽象求值、条件精化、转移函数、不动点求解、检查收集 |
-| `abstint/refine.py` | 366 | 符号求值、有界符号探索、C 除法编码、Z3 判定 |
-| `abstint/interp.py` | 208 | CFG 上的具体解释器（witness 复现） |
+| `abstint/analysis.py` | 695 | 抽象求值、条件精化、转移函数、不动点求解、检查收集、must/may definedness 分析 |
+| `abstint/refine.py` | 371 | 符号求值、有界符号探索、C 除法编码、Z3 判定、截断来源标记 |
+| `abstint/interp.py` | 214 | CFG 上的具体解释器（witness 复现、定义性跟踪） |
 | `abstint/bench.py` | 154 | 基准批跑、混淆矩阵、Markdown 报告 |
-| `abstint/runner.py` | 56 | 单文件分析流程编排 |
-| `abstint/cli.py` | 115 | 命令行（`check` / `bench`） |
-| `tests/test_abstint.py` | 263 | 27 个单元测试 |
-| `tools/fuzz_soundness.py` | 114 | 随机程序生成 + 具体执行对拍 |
+| `abstint/runner.py` | 85 | 单文件分析流程编排 + 迭代加深 |
+| `abstint/cli.py` | 121 | 命令行（`check` / `bench`） |
+| `tests/test_abstint.py` | 328 | 37 个单元测试 |
+| `tools/fuzz_soundness.py` | 118 | 随机程序生成 + 具体执行对拍 |
 
 依赖只有 `pycparser`（解析 C）与 `z3-solver`（SMT 求解），Python ≥ 3.10。
 
@@ -278,6 +281,29 @@ widen(old, new)：
 - `return` / `eval`：求值其表达式（收集检查），环境不变。
 - `skip`：恒等。
 
+### 5.4 未初始化变量读取：must / may definedness 分析
+
+前面三个检查都在区间域上做；未初始化读取是另一类性质（**定义性**），用一个小得多的
+must / may definedness 前向数据流单独分析（`analysis.py: analyze_uninit`）：
+
+- 每个程序点维护两个变量集合：
+  - `must`：**每条**到达该点的路径上都已赋值的变量（汇合取 ∩，入口处 = 入口参数集合）；
+  - `may`：**至少一条**路径上赋过值的变量（汇合取 ∪，入口处 = 入口参数集合）。
+- 转移：`assign` 结点把左端变量加入两个集合；其余结点不变。
+- 在结点 `u` 的表达式里每次**读取**变量 `x`：
+  - `x ∈ must(u)` → 不报（已证已定义）；
+  - `x ∉ must(u)` 但 `x ∈ may(u)` → `WARNING`（某些路径上可能未初始化）；
+  - `x ∉ may(u)` → `ERROR`（任何路径上都没赋过值）。
+- 入口函数的参数视为已定义；局部数组的元素不跟踪；被内联的被调函数局部变量天然
+  "从函数入口开始未定义"，与语义一致。
+- 实现细节：入口结点如果同时是循环头（函数第一条语句就是 `while`），它也是回边的目标，
+  因此把"入口参数"当作一个虚拟前驱参与 ∩ / ∪。
+
+这个分析不送 SMT 精化（定义性是布尔性质，不是 Z3 的整数约束），`verdict()` 对它直接按
+`SAFE → safe`、`WARNING / ERROR → bug` 给出结论。基准 `23_uninit_branch.c`（只在分支里赋值，
+`WARNING`）、`25_uninit_definite.c`（从未赋值，`ERROR`）、`24_uninit_safe.c`（先赋值后读取，
+不报）覆盖三种情况。
+
 ---
 
 ## 6. 不动点求解
@@ -348,7 +374,7 @@ a[i] = 1 / d              →  依次记录：下标检查、下标越界检查�
 
 ### 7.3 目标判定与三种结局
 
-当探索到达目标结点，取该结点的第 `idx` 个事件，问 Z3：
+当探索到达目标结点，取该结点中与目标检查 `(kind, line, col)` 身份相同的事件，问 Z3：
 
 ```
 sat( pc ∧ guard ∧ viol ) ?
@@ -359,8 +385,9 @@ sat( pc ∧ guard ∧ viol ) ?
 - **unsat**（这条路径不违反）→ 继续探索其它路径。
 - 探索结束、**没有任何路径被截断**且无 sat → `REFUTED`：
   在展开界内**穷尽了全部可行路径**，不存在反例 → 把误报划掉。
-- 探索被截断（某条路径上某结点访问次数超过 `unroll`，默认 8；或总状态数超过 `max_states`）→
-  `UNKNOWN`（"展开界内未见反例，但不保证没有"）。
+- 探索被截断 → `UNKNOWN`（"展开界内未见反例，但不保证没有"），并由结果的 `limit` 字段标明
+  截断来源：`unroll`（某结点访问次数超过 `unroll`，默认 8）、`budget`（总状态数或深度超限）、
+  `solver`（Z3 返回 unknown）。`limit == "unroll"` 时可以**迭代加深**重试（见 7.6）。
 
 **语义备注**：`REFUTED` 不是"猜测"，它是"所有可行路径均已枚举且都不可违反"的完备结论——
 只是因为循环被 `unroll` 截断，它的完备性只相对于"循环不超过界"的程序片段成立。
@@ -385,8 +412,32 @@ sat( pc ∧ guard ∧ viol ) ?
 
 `abstint/interp.py` 在同一个 CFG 上做具体执行（C 截断除法、数组越界与除零事件、
 `assert` 失败事件），输入取 witness 的取值。若在**同一行、同一类型**的事件上停下，
-标注 `validated = True`。基准中 7 个 `CONFIRMED` 全部复现成功——这给"反例是真的"
-提供了独立于 Z3 的验证。
+标注 `validated = True`。基准中 9 个 `CONFIRMED` 全部复现成功——这给"反例是真的"
+提供了独立于 Z3 的验证。若复现路径先读到了未初始化变量（该路径本身已由 definedness 分析
+报 `WARNING`），则把复现标为 inconclusive 而不是失败（具体解释器里未初始化局部变量固定为 0，
+无法复现 "取任意值" 的路径）。
+
+### 7.6 迭代加深
+
+有界探索在 `unroll` 界内没走完时给 `UNKNOWN`——但"界不够"往往只是差一点。
+`runner.refine_deepening` 只在截断来源是 `unroll` 时把 `unroll` 翻倍重试，直到得出
+`CONFIRMED / REFUTED` 或到达上限（`--max-unroll`，默认 64）：
+
+```
+k = unroll                                   # 默认 8
+while True:
+    rr = refine(cfg, c, unroll=k)
+    if rr.outcome != "UNKNOWN" or rr.limit != "unroll" or k >= max_unroll:
+        return rr, k
+    k = min(2 * k, max_unroll)               # 8 -> 16 -> 32 -> 64
+```
+
+- `21_deepen_refute.c`（不变量 `i + k == 16`，循环头要访问 9 次）：`unroll=8` 时 `UNKNOWN`，
+  加深到 16 后 `REFUTED`（所有可行路径都枚举完了，完备）；
+- `22_deepen_confirm.c`（`n ≥ 11` 才越界）：`unroll=8` 时 `UNKNOWN`，加深到 16 后
+  得到 `CONFIRMED n = 11`，witness 被具体执行复现；
+- 加深只针对 `unroll` 截断，不会为 `budget` / `solver` 的 `UNKNOWN` 白费力气；输出里会注明
+  `[iterative deepening: unroll 8 -> 16]`。
 
 ---
 
@@ -394,7 +445,7 @@ sat( pc ∧ guard ∧ viol ) ?
 
 ### 8.1 基准设计
 
-20 个程序（共 19 个检查点：8 个真 bug、11 个安全点），每个检查点用行尾注释
+25 个程序（共 23 个检查点：11 个真 bug、12 个安全点），每个检查点用行尾注释
 `//@ expect: safe|bug` 标注真值，`bench` 自动比对。
 完整的逐项表格见 **[docs/bench_results.md](docs/bench_results.md)**（由 `bench --md` 自动生成）。
 
@@ -419,49 +470,63 @@ sat( pc ∧ guard ∧ viol ) ?
 | 函数调用 | `18_call_bug` | 被调函数里 `10 / v`，`v = x − 1` | WARNING | CONFIRMED `x=1` |
 | | `19_call_safe` | 被调函数自带数组 + 循环，`a[i]` 安全 | SAFE | — |
 | | `20_call_fp` | 被调函数里的 `assert(x−y==0)`（`x==y`） | WARNING | REFUTED |
+| 迭代加深 | `21_deepen_refute` | `i+k=16` 的关系型安全，循环头访问 9 次，界 8 不够 | WARNING | REFUTED（加深到 16） |
+| | `22_deepen_confirm` | `n ≥ 11` 才越界，需 11 轮 | WARNING | CONFIRMED `n=11`（加深到 16） |
+| 未初始化读取 | `23_uninit_branch` | `x` 只在 `y > 0` 的分支里赋值 | WARNING | definedness 判定 → bug |
+| | `24_uninit_safe` | 先赋值后读取 | 不报 | 不报 |
+| | `25_uninit_definite` | `x` 从未赋值 | ERROR | definedness 判定 → bug |
 | 死代码 | `14_dead_branch` | `x>5 && x<3` 不可满足 | 无检查 | 无检查 |
 
 ### 8.2 结果
 
-- **精化前**：8 个真 bug 全部报 `WARNING/ERROR`（召回 1.000），但 11 个安全点里
-  有 7 个被区间域误判为 `WARNING`（精确率 0.533）；
-- **精化后**：7 个误报全部 `REFUTED`（精确率 1.000），无漏报，`UNKNOWN` 为 0；
-- **witness**：6 个需要输入的 `CONFIRMED` 给出具体输入值（`04 / 05 / 06 / 08 / 13 / 18`），
-  2 个输入无关的 `CONFIRMED` 不需要输入；8 个全部经具体解释器复现；
-- **代价**：整轮 `bench`（20 个程序、19 个检查点，含 Z3 精化）约 0.8 秒；
+- **精化前**：11 个真 bug 全部报 `WARNING/ERROR`（召回 1.000），但 12 个安全点里
+  有 8 个被区间域误判为 `WARNING`（精确率 0.579）；
+- **精化后**：8 个误报全部 `REFUTED`（精确率 1.000），无漏报，`UNKNOWN` 为 0；
+- **witness**：7 个需要输入的 `CONFIRMED` 给出具体输入值
+  （`04 / 05 / 06 / 08 / 13 / 18 / 22`），2 个输入无关的 `CONFIRMED` 不需要输入；
+  9 个全部经具体解释器复现；
+- **未初始化**：2 个真 bug（`23 / 25`）由 definedness 分析判定，不走 SMT；
+- **代价**：整轮 `bench`（25 个程序、23 个检查点，含 Z3 精化与迭代加深）约 2 秒；
   单次精化探索的状态数在 12（`05`）到 25（`12`）的量级。
 
 ### 8.3 讨论
 
-- **误报的来源分布**：7 个误报里 5 个是"关系型"（区间域无法表达变量间关系，含被调函数里的断言），
-  1 个是"非线性运算"（`x*x ≥ 0` 被区间乘法放大），1 个是"短路 guard"。
+- **误报的来源分布**：8 个误报里 6 个是"关系型"（区间域无法表达变量间关系，含被调函数里的
+  断言与需要迭代加深才排掉的 `21`），1 个是"非线性运算"（`x*x ≥ 0` 被区间乘法放大），
+  1 个是"短路 guard"。
   前两类恰好是符号执行/SMT 擅长的；第三类则说明两套求值必须**在语义上对齐**
   （抽象求值按短路精化环境、符号求值给检查挂 guard），否则精化就会"多杀"误报变成漏报。
 - **为什么不直接全程符号执行**：有界符号探索的路径数是分支的指数；而抽象解释的
   不动点对循环天然收敛、对每一条语句只算一次。AbstInt 把昂贵的 SMT 只花在
-  抽象解释留下的少数告警上——本基准 19 个检查点里有 15 个进入了精化（4 个 `SAFE` 直接结束）。
+  抽象解释留下的少数告警上——本基准 23 个检查点里，4 个被抽象解释直接证 `SAFE`、
+  2 个未初始化检查由 definedness 分析判定，其余 17 个进入 SMT 精化（9 个 `CONFIRMED`、8 个 `REFUTED`）。
 - **加宽阈值的作用**：阈值集合取"程序中的常量"，使 `i < 10` 这类带具体界的循环在
   加宽一步内就跳到 `[0,10]` 并收敛；没有它，`i` 会被加宽成 `[0, +∞)`，`a[i]` 的 `SAFE`
   就证不出来（要等 narrowing 阶段也补不回来：`narrow([0,∞), [0,∞)) = [0,∞)`）。
 
 ### 8.4 测试
 
-- `tests/test_abstint.py`（27 个单元测试）：区间算术与截断除法端点、widen/narrow 的边界、
+- `tests/test_abstint.py`（37 个单元测试）：区间算术与截断除法端点、widen/narrow 的边界、
   CFG 形状、端到端检查状态、精化的三种结局（CONFIRMED/REFUTED/UNKNOWN）、
-  "检查身份用 (kind, line, col) 对齐"的回归用例、函数调用内联（嵌套 / 局部数组 / 递归拒绝）等；
+  "检查身份用 (kind, line, col) 对齐"的回归用例、函数调用内联（嵌套 / 局部数组 / 递归拒绝）、
+  迭代加深（unroll 截断 → 翻倍 → REFUTED / CONFIRMED、到上限停在 UNKNOWN）、
+  未初始化（may / definite / 已定义不报 / 参数已定义 / 循环里先读后写 / 被调函数局部）等；
 - `tools/fuzz_soundness.py`：随机生成带小循环的程序，对输入网格 `[-4,4]²` 逐个具体执行，
   检查 `SAFE`/`REFUTED` 结论是否与具体执行冲突、`CONFIRMED` 的 witness 是否全部可复现。
-  以 200 个随机程序运行（200 个检查点、141 个 confirmed、8 个 refuted）：**0 冲突**。
-- 本次开发中由上述测试/自检抓出并修掉的两个问题：
+  以 200 个随机程序运行（350 个检查点、165 个 confirmed、35 个 refuted）：**0 冲突**。
+- 开发中由上述测试/自检抓出并修掉的问题：
   ① 检查在抽象求值与符号求值中的序号可能因短路 `&&` 错位——改为按源码 (行, 列) 对齐检查身份，
-  并加回归用例；② 不支持的运算符在求值阶段才报错导致未捕获异常——统一捕获并给出可读错误。
+  并加回归用例；② 不支持的运算符在求值阶段才报错导致未捕获异常——统一捕获并给出可读错误；
+  ③ must/may definedness 分析的入口结点若同时是循环头（函数第一条语句就是 `while`），
+  要把入口参数当作虚拟前驱参与 ∩ / ∪ 才正确；④ witness 具体复现时若先读到未初始化变量，
+  该复现标为 inconclusive 而不是失败。
 
 ---
 
 ## 9. 局限性与后续工作
 
-- **有界**：`REFUTED` 的完备性限于 `unroll` 界内；更深的循环只会得到 `UNKNOWN`。
-  可以引入迭代加深（unrolling bound 逐步加大），或对"规律循环"做归纳。
+- **有界**：`REFUTED` 的完备性限于 `unroll` 界内。迭代加深（8 → 16 → 32 → 64）能覆盖
+  中等长度的循环，再深的循环仍会停在 `UNKNOWN`；进一步可对"规律循环"做归纳或加速。
 - **非关系区间域**：不能表达 `x−y`、`x+y` 这类关系；可扩展八边形域（±x±y ≤ c）
   或多面体域，把 `09/11/12` 这类误报在抽象层就消掉。
 - **规模**：路径数指数增长，以 `max_states=20000` 截断；未做状态合并、去重或
@@ -470,6 +535,8 @@ sat( pc ∧ guard ∧ viol ) ?
   按 0 处理（只影响复现，不影响抽象结论）。
 - **过程间只做内联**：递归不支持；函数调用只能出现在 `x = f(…)`、`f(…);`、`return f(…)`
   三种位置；调用点多时 CFG 线性膨胀。
+- **未初始化检查的边界**：must/may definedness 是布尔分析，不送 SMT 精化；不跟踪数组元素
+  与结构体字段。
 - **整数语义**：按数学整数（与课程一致），不建模 32 位溢出。
 - **SAFE 的可靠性**：抽象解释是上近似，`SAFE` 结论是可靠的；`REFUTED` 在"展开界内"
   是完备的；`UNKNOWN` 不下结论。
@@ -485,14 +552,46 @@ python -m abstint check benchmarks/09_fp_relational_index.c    # 单文件：误
 python -m abstint check benchmarks/05_bug_div_loop.c           # 单文件：CONFIRMED + witness
 python -m abstint bench benchmarks                             # 混淆矩阵
 python -m abstint bench benchmarks --md docs/bench_results.md  # 重新生成结果表
-python -m unittest discover -v                                 # 27 个单元测试
+python -m unittest discover -v                                 # 37 个单元测试
 python tools/fuzz_soundness.py --n 100                         # 随机程序 + 具体执行对拍
 ```
 
 也可以 `pip install -e .` 安装出 `abstint` 命令行。
 
-可选参数：`--no-smt`（只看抽象解释）、`--unroll N`（循环展开界）、
-`--entry NAME`（入口函数名）、`check --json`。
+可选参数：`--no-smt`（只看抽象解释）、`--unroll N`（初始循环展开界）、
+`--max-unroll N`（迭代加深上限）、`--entry NAME`（入口函数名）、`check --json`。
+
+---
+
+## 11. 开发过程：两个阶段
+
+项目按两个阶段推进，每个阶段都以"实现 → 测试 → 发现问题并修正"收尾。
+
+### 阶段一：核心分析器（区间抽象解释 + SMT 精化）
+
+- 前端：pycparser 解析 → 去注释（保持行号）→ 把 if / while / for / do-while / break / continue
+  下降为以 guard 节点和带条件边为核心的 CFG；
+- 抽象域与不动点：区间格、阈值 widening、narrowing、条件精化，RPO 工作表求解；
+- 检查与精化：越界 / 除零 / assert 三类检查；对 WARNING / ERROR 做有界符号探索 + Z3 判定；
+  具体解释器复现 witness；
+- 评测：17 个基准（`01`–`17`），抽象解释与精化前后的混淆矩阵——精确率从 0.538 升到 1.000。
+
+这一阶段也留下了明确的"待办清单"：区间域的非关系误报只能靠 SMT 排；循环展开界是硬编码的，
+界不够就停在 `UNKNOWN`；只有三类检查；没有过程间分析；没有系统性的健壮性测试。
+
+### 阶段二：过程间、检查面扩展与健壮性
+
+- **过程间**：非递归函数调用内联（基准 `18`–`20`）；
+- **迭代加深**：把"展开界不够就 `UNKNOWN`"改成"自动翻倍重试"（基准 `21`–`22`），
+  `refine` 的结果带 `limit` 字段区分 `unroll` / `budget` / `solver` 三种截断来源；
+- **新的检查类型**：未初始化变量读取（must / may definedness 数据流，基准 `23`–`25`）；
+  具体解释器也跟踪定义性，便于对拍；
+- **健壮性与测试**：`tools/fuzz_soundness.py` 随机程序 + 具体执行对拍；修复了检查身份在短路
+  求值下按序号错位、求值阶段 `Unsupported` 未捕获两个问题；单元测试从 21 个补到 37 个；
+- **打包**：`pyproject.toml`，`pip install -e .` 得到 `abstint` 命令行。
+
+阶段二结束时：25 个基准、23 个检查点，精确率 0.579 → 1.000、召回率 1.000，0 个 `UNKNOWN`；
+37 个单元测试与随机对拍全部通过。
 
 ---
 

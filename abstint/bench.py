@@ -24,7 +24,7 @@ def _bump(stats: dict, key: str):
 
 
 def run_bench(bench_dir: str, smt: bool = True, unroll: int = 8,
-              verbose: bool = True):
+              verbose: bool = True, max_unroll: int = 64):
     """Returns (rows, summary, problems).
 
     rows: list of dicts describing each check.
@@ -37,7 +37,7 @@ def run_bench(bench_dir: str, smt: bool = True, unroll: int = 8,
         with open(path, encoding="utf-8") as f:
             src = f.read()
         annots = parse_annotations(src)
-        fr = analyze_file(path, smt=smt, unroll=unroll)
+        fr = analyze_file(path, smt=smt, unroll=unroll, max_unroll=max_unroll)
         name = os.path.basename(path)
         if fr.error:
             problems.append("%s: %s" % (name, fr.error))

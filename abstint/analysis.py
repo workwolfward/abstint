@@ -58,6 +58,9 @@ class Check:
 
     def verdict(self) -> str:
         """Final verdict after (optional) SMT refinement."""
+        if self.kind == "uninit":
+            # decided by the may/must definedness analysis, never refined
+            return "safe" if self.status == "SAFE" else "bug"
         if self.status == "SAFE":
             return "safe"
         if self.status == "ERROR":
@@ -438,6 +441,104 @@ class Evaluator:
         return env  # skip
 
 
+# ------------------------------------------ uninitialised-variable analysis
+
+def _collect_reads(e) -> list:
+    """(name, line, col) of every scalar variable read in `e`, in evaluation order."""
+    out: list = []
+    if e is None or isinstance(e, c_ast.Constant):
+        return out
+    if isinstance(e, c_ast.ID):
+        ln, col = _pos(e)
+        return [(e.name, ln, col)]
+    if isinstance(e, (c_ast.Cast, c_ast.UnaryOp)):
+        return _collect_reads(e.expr)
+    if isinstance(e, c_ast.BinaryOp):
+        return _collect_reads(e.left) + _collect_reads(e.right)
+    if isinstance(e, c_ast.TernaryOp):
+        return (_collect_reads(e.cond) + _collect_reads(e.iftrue)
+                + _collect_reads(e.iffalse))
+    if isinstance(e, c_ast.ArrayRef):
+        return _collect_reads(e.subscript)
+    return out
+
+
+def _stmt_reads(st) -> list:
+    if st.kind == "assign":
+        return _collect_reads(st.expr)
+    if st.kind == "assign_array":
+        return _collect_reads(st.index) + _collect_reads(st.expr)
+    if st.kind in ("assert", "guard", "return", "eval"):
+        return _collect_reads(st.expr)
+    return []
+
+
+def analyze_uninit(cfg: CFG, live: set) -> list:
+    """Must-defined / may-defined forward dataflow for uninitialised reads.
+
+    * `must` = definitely assigned on *every* path reaching the node (intersection)
+    * `may`  = assigned on *at least one* path reaching the node (union)
+
+    A read of a variable outside `must` is a WARNING (may be uninitialised), or
+    an ERROR when the variable is outside `may` too (never assigned on any path).
+    The entry function's parameters are defined; local arrays are not tracked."""
+    allv = set(cfg.vars)
+    params = set(cfg.params)
+    nodes = cfg.nodes
+    preds: dict = {u: [] for u in nodes}
+    for u, ss in cfg.succs.items():
+        for (v, _cond) in ss:
+            preds[v].append(u)
+
+    in_must = {u: (set(params) if u == cfg.entry else set(allv)) for u in live}
+    in_may = {u: (set(params) if u == cfg.entry else set()) for u in live}
+
+    def xfer(u, must, may):
+        st = nodes[u]
+        if st.kind == "assign":
+            return must | {st.var}, may | {st.var}
+        return must, may
+
+    changed = True
+    while changed:
+        changed = False
+        for u in sorted(live):
+            # the entry node also has a virtual predecessor carrying `params`
+            # (needed when the function starts with a loop: the entry IS the
+            # loop header and has back edges)
+            m = set(params) if u == cfg.entry else None
+            y: set = set(params) if u == cfg.entry else set()
+            for p in preds[u]:
+                if p not in live:
+                    continue
+                pm, py = xfer(p, in_must[p], in_may[p])
+                m = set(pm) if m is None else (m & pm)
+                y |= py
+            if m is None:
+                continue
+            if m != in_must[u] or y != in_may[u]:
+                in_must[u] = m
+                in_may[u] = y
+                changed = True
+
+    checks: list = []
+    for u in sorted(live):
+        for (name, ln, col) in _stmt_reads(nodes[u]):
+            if name in in_must[u]:
+                continue
+            pretty = re.sub(r"^[A-Za-z_$][\w$]*#\d+\$", "", name)
+            if name in in_may[u]:
+                status = "WARNING"
+                ev = "%s may be uninitialized here" % pretty
+            else:
+                status = "ERROR"
+                ev = "%s is never assigned on any path" % pretty
+            checks.append(Check(node=u, idx=0, kind="uninit", line=ln, col=col,
+                                desc="read of %s" % pretty, status=status,
+                                evidence=ev))
+    return checks
+
+
 # ------------------------------------------------------------ fixpoint solver
 
 def compute_rpo(cfg: CFG):
@@ -587,6 +688,8 @@ def analyze(cfg: CFG, narrow_iters: int = 2, thresholds=None) -> AnalysisResult:
         cc = CheckCollector(u)
         out_env[u] = ev.transfer(u, env, cc)
         checks.extend(cc.items)
+    live = {u for u in reachable if state[u] is not None}
+    checks.extend(analyze_uninit(cfg, live))
     checks.sort(key=lambda c: (c.line, c.node, c.idx))
     return AnalysisResult(cfg=cfg, in_env=state, out_env=out_env, checks=checks,
                           iterations=iterations, widening_points=W)

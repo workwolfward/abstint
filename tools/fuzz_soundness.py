@@ -28,7 +28,11 @@ CMP = ["<", "<=", ">", ">=", "==", "!="]
 
 def gen_program(rng: random.Random) -> str:
     lines = ["int main(int x, int y) {", "  int a[4];", "  int v;", "  int d;",
-             "  int k;", "  v = x;"]
+             "  int k;"]
+    if rng.random() < 0.2:
+        lines.append("  if (y > 0) { v = x; }")   # v may stay uninitialized
+    else:
+        lines.append("  v = x;")
     for _ in range(rng.randint(2, 4)):
         t = rng.random()
         if t < 0.25:

@@ -28,6 +28,7 @@ def run_cfg(cfg: CFG, inputs: dict, max_steps: int = 200000):
     'error' (an event stopped the execution) or 'step-limit'.
     """
     env = {v: 0 for v in cfg.vars}
+    defined = {k for k in inputs if k in env}
     for k, v in inputs.items():
         if k in env:
             env[k] = v
@@ -38,6 +39,10 @@ def run_cfg(cfg: CFG, inputs: dict, max_steps: int = 200000):
         if isinstance(e, c_ast.Constant):
             return parse_int(e.value)
         if isinstance(e, c_ast.ID):
+            if e.name not in defined:
+                # record the undefined read but keep executing (value stays 0)
+                events.append(Event("uninit", _line(e),
+                                    "read of uninitialized %s" % e.name))
             return env[e.name]
         if isinstance(e, c_ast.Cast):
             return ev(e.expr)
@@ -151,6 +156,7 @@ def run_cfg(cfg: CFG, inputs: dict, max_steps: int = 200000):
             if v is None:
                 return events, "error"
             env[st.var] = v
+            defined.add(st.var)
             node = uncond_succ(node)
             if node is None:
                 return events, "terminated"
