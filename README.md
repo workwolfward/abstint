@@ -12,7 +12,7 @@ AbstInt 对一个 C 语言子集做两层分析：
 
 一句话：**区间分析负责快速粗筛，Z3 负责精确排除误报或给出反例。**
 
-完整设计见 **[REPORT.md](REPORT.md)**，逐项评测结果见 [docs/bench_results.md](docs/bench_results.md)。
+完整设计见 **[REPORT.md](REPORT.md)**，测试情况见 [TESTING.md](TESTING.md)，逐项评测结果见 [docs/bench_results.md](docs/bench_results.md)。
 
 ## 快速开始
 
