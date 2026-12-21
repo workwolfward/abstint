@@ -8,7 +8,7 @@
 
 ## 摘要
 
-AbstInt 是一个约 2400 行的 Python 静态分析工具（含测试与 fuzz 工具约 2850 行），对一个 C 语言子集检查四类安全性：
+AbstInt 是一个约 2400 行的 Python 静态分析工具（含测试与 fuzz 工具约 2900 行），对一个 C 语言子集检查四类安全性：
 
 - 数组下标越界（`a[i]`、`a[i] = …`）
 - 整数除零 / 取模零（`/`、`%`）
@@ -23,14 +23,14 @@ AbstInt 是一个约 2400 行的 Python 静态分析工具（含测试与 fuzz �
    穷尽所有可行路径仍不存在则 `REFUTED`（划掉误报）；展开界不够时**迭代加深**
    （unroll 8 → 16 → 32 → 64 自动翻倍重试），到上限仍被截断则 `UNKNOWN`。
 
-在 25 个带真值标注的基准程序（23 个检查点：11 个真 bug、12 个安全点）上：
+在 33 个带真值标注的基准程序（33 个检查点：14 个真 bug、19 个安全点）上：
 
 | 配置 | TP | FP | FN | TN | Unknown | 精确率 | 召回率 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 仅抽象解释 | 11 | 8 | 0 | 4 | 0 | 0.579 | 1.000 |
-| 抽象解释 + SMT 精化（含迭代加深） | 11 | 0 | 0 | 12 | 0 | 1.000 | 1.000 |
+| 仅抽象解释 | 14 | 10 | 0 | 9 | 0 | 0.583 | 1.000 |
+| 抽象解释 + SMT 精化（含迭代加深） | 14 | 0 | 0 | 19 | 0 | 1.000 | 1.000 |
 
-**精化把 8 个误报全部排除，没有引入漏报**：其中 9 个真 bug 带 witness 并经内置具体解释器复现，
+**精化把 10 个误报全部排除，没有引入漏报**：其中 12 个真 bug 带 witness 并经内置具体解释器复现，
 2 个未初始化读取由 definedness 分析判定。
 另有随机对拍（200 个随机程序 × 81 组输入、350 个检查点）：`SAFE`/`REFUTED` 与具体执行零冲突。
 
@@ -106,7 +106,7 @@ SMT 只对这些点做昂贵的判定。这正是 AbstInt 的结构。
 | `abstint/bench.py` | 154 | 基准批跑、混淆矩阵、Markdown 报告 |
 | `abstint/runner.py` | 85 | 单文件分析流程编排 + 迭代加深 |
 | `abstint/cli.py` | 121 | 命令行（`check` / `bench`） |
-| `tests/test_abstint.py` | 328 | 37 个单元测试 |
+| `tests/test_abstint.py` | 384 | 45 个单元测试 |
 | `tools/fuzz_soundness.py` | 118 | 随机程序生成 + 具体执行对拍 |
 
 依赖只有 `pycparser`（解析 C）与 `z3-solver`（SMT 求解），Python ≥ 3.10。
@@ -445,7 +445,7 @@ while True:
 
 ### 8.1 基准设计
 
-25 个程序（共 23 个检查点：11 个真 bug、12 个安全点），每个检查点用行尾注释
+33 个程序（共 33 个检查点：14 个真 bug、19 个安全点），每个检查点用行尾注释
 `//@ expect: safe|bug` 标注真值，`bench` 自动比对。
 完整的逐项表格见 **[docs/bench_results.md](docs/bench_results.md)**（由 `bench --md` 自动生成）。
 
@@ -475,42 +475,51 @@ while True:
 | 未初始化读取 | `23_uninit_branch` | `x` 只在 `y > 0` 的分支里赋值 | WARNING | definedness 判定 → bug |
 | | `24_uninit_safe` | 先赋值后读取 | 不报 | 不报 |
 | | `25_uninit_definite` | `x` 从未赋值 | ERROR | definedness 判定 → bug |
+| 语法覆盖 | `26_for_continue` | `for` + `continue`，`a[i]` 安全 | SAFE | — |
+| | `27_do_while` | `do-while`，`a[i]` 安全 | SAFE | — |
+| | `28_ternary_div` | `d = \|x−y\|`（三目），`d ≠ 0` 后 `10 / d` | WARNING | REFUTED |
+| | `29_or_guard` | `x == 0 \|\| 10 / x > 1`（`\|\|` 短路） | WARNING | REFUTED |
+| | `30_compound_mod` | `for` + `+=` + `++` + `%`（常量除数） | SAFE | — |
+| | `31_assert_assume` | 两条 assert 作 assume；之后 `a[x]` 被证安全 | WARNING×2 / SAFE | CONFIRMED `x=−1`、`x=8` |
+| | `32_array_read` | 数组读（在赋值右侧）越界 | WARNING | CONFIRMED `i=−1` |
+| | `33_nested_for` | 嵌套 `for`，`a[j]` 安全 | SAFE | — |
 | 死代码 | `14_dead_branch` | `x>5 && x<3` 不可满足 | 无检查 | 无检查 |
 
 ### 8.2 结果
 
-- **精化前**：11 个真 bug 全部报 `WARNING/ERROR`（召回 1.000），但 12 个安全点里
-  有 8 个被区间域误判为 `WARNING`（精确率 0.579）；
-- **精化后**：8 个误报全部 `REFUTED`（精确率 1.000），无漏报，`UNKNOWN` 为 0；
-- **witness**：7 个需要输入的 `CONFIRMED` 给出具体输入值
-  （`04 / 05 / 06 / 08 / 13 / 18 / 22`），2 个输入无关的 `CONFIRMED` 不需要输入；
-  9 个全部经具体解释器复现；
+- **精化前**：14 个真 bug 全部报 `WARNING/ERROR`（召回 1.000），但 19 个安全点里
+  有 10 个被区间域误判为 `WARNING`（精确率 0.583）；
+- **精化后**：10 个误报全部 `REFUTED`（精确率 1.000），无漏报，`UNKNOWN` 为 0；
+- **witness**：10 个需要输入的 `CONFIRMED` 给出具体输入值
+  （`04 / 05 / 06 / 08 / 13 / 18 / 22 / 31 的两条断言 / 32`），2 个输入无关的 `CONFIRMED`
+  不需要输入；12 个全部经具体解释器复现；
 - **未初始化**：2 个真 bug（`23 / 25`）由 definedness 分析判定，不走 SMT；
-- **代价**：整轮 `bench`（25 个程序、23 个检查点，含 Z3 精化与迭代加深）约 2 秒；
+- **代价**：整轮 `bench`（33 个程序、33 个检查点，含 Z3 精化与迭代加深）约 1–2 秒；
   单次精化探索的状态数在 12（`05`）到 25（`12`）的量级。
 
 ### 8.3 讨论
 
-- **误报的来源分布**：8 个误报里 6 个是"关系型"（区间域无法表达变量间关系，含被调函数里的
+- **误报的来源分布**：10 个误报里 6 个是"关系型"（区间域无法表达变量间关系，含被调函数里的
   断言与需要迭代加深才排掉的 `21`），1 个是"非线性运算"（`x*x ≥ 0` 被区间乘法放大），
-  1 个是"短路 guard"。
+  2 个是"短路 guard"（`&&` 的 `16`、`||` 的 `29`），1 个是"区间无法表达 `d ≠ 0` 条件"（`28`）。
   前两类恰好是符号执行/SMT 擅长的；第三类则说明两套求值必须**在语义上对齐**
   （抽象求值按短路精化环境、符号求值给检查挂 guard），否则精化就会"多杀"误报变成漏报。
 - **为什么不直接全程符号执行**：有界符号探索的路径数是分支的指数；而抽象解释的
   不动点对循环天然收敛、对每一条语句只算一次。AbstInt 把昂贵的 SMT 只花在
-  抽象解释留下的少数告警上——本基准 23 个检查点里，4 个被抽象解释直接证 `SAFE`、
-  2 个未初始化检查由 definedness 分析判定，其余 17 个进入 SMT 精化（9 个 `CONFIRMED`、8 个 `REFUTED`）。
+  抽象解释留下的少数告警上——本基准 33 个检查点里，9 个被抽象解释直接证 `SAFE`、
+  2 个未初始化检查由 definedness 分析判定，其余 22 个进入 SMT 精化（12 个 `CONFIRMED`、10 个 `REFUTED`）。
 - **加宽阈值的作用**：阈值集合取"程序中的常量"，使 `i < 10` 这类带具体界的循环在
   加宽一步内就跳到 `[0,10]` 并收敛；没有它，`i` 会被加宽成 `[0, +∞)`，`a[i]` 的 `SAFE`
   就证不出来（要等 narrowing 阶段也补不回来：`narrow([0,∞), [0,∞)) = [0,∞)`）。
 
 ### 8.4 测试
 
-- `tests/test_abstint.py`（37 个单元测试）：区间算术与截断除法端点、widen/narrow 的边界、
+- `tests/test_abstint.py`（45 个单元测试）：区间算术与截断除法端点、widen/narrow 的边界、
   CFG 形状、端到端检查状态、精化的三种结局（CONFIRMED/REFUTED/UNKNOWN）、
   "检查身份用 (kind, line, col) 对齐"的回归用例、函数调用内联（嵌套 / 局部数组 / 递归拒绝）、
   迭代加深（unroll 截断 → 翻倍 → REFUTED / CONFIRMED、到上限停在 UNKNOWN）、
-  未初始化（may / definite / 已定义不报 / 参数已定义 / 循环里先读后写 / 被调函数局部）等；
+  未初始化（may / definite / 已定义不报 / 参数已定义 / 循环里先读后写 / 被调函数局部）、
+  语法覆盖（`ConstructTests`：for / do-while / break / continue / 三目 / `%` / `!` / 3 参数）等；
 - `tools/fuzz_soundness.py`：随机生成带小循环的程序，对输入网格 `[-4,4]²` 逐个具体执行，
   检查 `SAFE`/`REFUTED` 结论是否与具体执行冲突、`CONFIRMED` 的 witness 是否全部可复现。
   以 200 个随机程序运行（350 个检查点、165 个 confirmed、35 个 refuted）：**0 冲突**。
@@ -520,6 +529,30 @@ while True:
   ③ must/may definedness 分析的入口结点若同时是循环头（函数第一条语句就是 `while`），
   要把入口参数当作虚拟前驱参与 ∩ / ∪ 才正确；④ witness 具体复现时若先读到未初始化变量，
   该复现标为 inconclusive 而不是失败。
+
+### 8.5 特性覆盖对照
+
+"支持的子集"里每类语法和检查在测试里都有落点（单元测试在 `tests/test_abstint.py`，
+基准在 `benchmarks/`）：
+
+| 特性 | 基准 | 单元测试 |
+|---|---|---|
+| 数组越界（写 / 读） | 01, 06, 07, 09, 11–13, 19, 21, 22, 32 | `test_safe_loop_is_proved` 等 |
+| 除零 / 取模 | 02–05, 10, 16–18, 28, 29 | `test_division_warning_and_error`、`test_mod_records_div_check` |
+| `assert`（验证 + assume） | 08, 15, 20, 31 | `test_assert_refines_following_state`、`test_assert_confirmed_with_witness` |
+| 未初始化读取 | 23, 25（24 为不报的对照） | `UninitTests`（6 个） |
+| `if/else`、`while`、死分支 | 01–17, 21, 22 | `test_dead_branch_has_no_checks` |
+| `for` / `do-while` / `break` / `continue` | 26, 27, 30, 33 | `test_for_continue`、`test_do_while`、`test_break_needs_smt_to_refute` |
+| 三目 `?:` | 28 | `test_ternary_and_disequality` |
+| `&&` / `||` / `!` 短路 | 11, 16, 29 | `test_refuted_short_circuit`、`test_not_operator_guard` |
+| `+=`、`++` | 30 | `test_for_continue`（`i++` 步进） |
+| 函数调用（内联 / 嵌套 / 递归拒绝） | 18, 19, 20 | `CallTests`（4 个） |
+| 迭代加深 | 21, 22 | `DeepeningTests`（4 个） |
+| 多参数（3 个） | — | `test_three_parameters` |
+| 检查身份对齐 / 不合法输入 | — | `test_check_identity_uses_source_position`、`RunnerTests` |
+
+另外 `bench` 强制"每个检查点都有 `//@ expect` 标注、每条标注都对应到一个检查点"，
+防止基准虚标或漏标。
 
 ---
 
@@ -552,7 +585,7 @@ python -m abstint check benchmarks/09_fp_relational_index.c    # 单文件：误
 python -m abstint check benchmarks/05_bug_div_loop.c           # 单文件：CONFIRMED + witness
 python -m abstint bench benchmarks                             # 混淆矩阵
 python -m abstint bench benchmarks --md docs/bench_results.md  # 重新生成结果表
-python -m unittest discover -v                                 # 37 个单元测试
+python -m unittest discover -v                                 # 45 个单元测试
 python tools/fuzz_soundness.py --n 100                         # 随机程序 + 具体执行对拍
 ```
 
@@ -586,12 +619,15 @@ python tools/fuzz_soundness.py --n 100                         # 随机程序 + 
   `refine` 的结果带 `limit` 字段区分 `unroll` / `budget` / `solver` 三种截断来源；
 - **新的检查类型**：未初始化变量读取（must / may definedness 数据流，基准 `23`–`25`）；
   具体解释器也跟踪定义性，便于对拍；
+- **覆盖补全**：`for` / `do-while` / `break` / `continue` / 三目 / `+=` / `++` / `%` / `||` / `!`
+  等此前只在冒烟测试里出现的语法，补上了基准（`26`–`33`）和单元测试，并整理出特性覆盖
+  对照表（8.5）；
 - **健壮性与测试**：`tools/fuzz_soundness.py` 随机程序 + 具体执行对拍；修复了检查身份在短路
-  求值下按序号错位、求值阶段 `Unsupported` 未捕获两个问题；单元测试从 21 个补到 37 个；
+  求值下按序号错位、求值阶段 `Unsupported` 未捕获两个问题；单元测试从 21 个补到 45 个；
 - **打包**：`pyproject.toml`，`pip install -e .` 得到 `abstint` 命令行。
 
-阶段二结束时：25 个基准、23 个检查点，精确率 0.579 → 1.000、召回率 1.000，0 个 `UNKNOWN`；
-37 个单元测试与随机对拍全部通过。
+阶段二结束时：33 个基准、33 个检查点，精确率 0.583 → 1.000、召回率 1.000，0 个 `UNKNOWN`；
+45 个单元测试与随机对拍全部通过。
 
 ---
 

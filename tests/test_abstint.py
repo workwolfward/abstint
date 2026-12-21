@@ -312,15 +312,71 @@ class UninitTests(unittest.TestCase):
         self.assertEqual([(c.kind, c.status) for c in cs], [("uninit", "ERROR")])
 
 
+class ConstructTests(unittest.TestCase):
+    """Syntax coverage: for / do-while / break / continue / ternary / compound
+    assignment / ++ / % / || / ! / multiple parameters."""
+
+    def _checks(self, src, smt=False):
+        fr = analyze_source(src, "t.c", smt=smt)
+        self.assertIsNone(fr.error)
+        return fr.res.checks
+
+    def test_for_continue(self):
+        src = ("int main() { int a[5]; int i; for (i = 0; i < 5; i++) { "
+               "if (i == 3) { continue; } a[i] = i; } return 0; }")
+        self.assertEqual([(c.kind, c.status) for c in self._checks(src)],
+                         [("bounds", "SAFE")])
+
+    def test_do_while(self):
+        src = ("int main() { int a[4]; int i; i = 0; do { a[i] = i; i = i + 1; } "
+               "while (i < 4); return 0; }")
+        self.assertEqual([(c.kind, c.status) for c in self._checks(src)],
+                         [("bounds", "SAFE")])
+
+    def test_break_needs_smt_to_refute(self):
+        src = ("int main() { int a[4]; int i; i = 0; while (i < 10) { "
+               "if (i == 4) { break; } a[i] = 0; i = i + 1; } return 0; }")
+        self.assertEqual(self._checks(src, smt=False)[0].status, "WARNING")
+        c = self._checks(src, smt=True)[0]
+        self.assertEqual((c.status, c.refine), ("WARNING", "REFUTED"))
+
+    def test_ternary_and_disequality(self):
+        src = ("int main(int x, int y) { int d; d = x > y ? x - y : y - x; "
+               "if (d == 0) { return 0; } return 10 / d; }")
+        c = self._checks(src, smt=True)[0]
+        self.assertEqual((c.kind, c.status, c.refine), ("div", "WARNING", "REFUTED"))
+
+    def test_mod_records_div_check(self):
+        cs = self._checks("int main(int n) { return n % 2; }")
+        self.assertEqual([(c.kind, c.status) for c in cs], [("div", "SAFE")])
+
+    def test_not_operator_guard(self):
+        src = "int main(int x) { if (!(x == 0)) { return 10 / x; } return 0; }"
+        c = self._checks(src, smt=True)[0]
+        self.assertEqual((c.kind, c.status, c.refine), ("div", "WARNING", "REFUTED"))
+
+    def test_three_parameters(self):
+        src = ("int main(int a, int b, int c) { int t[10]; "
+               "if (a >= 0 && b >= 0 && c >= 0 && a + b + c <= 9) "
+               "{ t[a + b + c] = 1; } return 0; }")
+        c = self._checks(src, smt=True)[0]
+        self.assertEqual((c.kind, c.status, c.refine), ("bounds", "WARNING", "REFUTED"))
+
+    def test_assert_confirmed_with_witness(self):
+        c = self._checks("int main(int x) { assert(x >= 0); return 0; }", smt=True)[0]
+        self.assertEqual((c.kind, c.status, c.refine), ("assert", "WARNING", "CONFIRMED"))
+        self.assertTrue(c.validated)
+
+
 class BenchTests(unittest.TestCase):
     def test_bench_summary(self):
         rows, summary, problems = run_bench(
             os.path.join(ROOT, "benchmarks"), verbose=False)
         self.assertEqual(problems, [])
         ab, rf = summary["abstract"], summary["refined"]
-        self.assertEqual((ab["TP"], ab["FP"], ab["FN"], ab["TN"]), (11, 8, 0, 4))
+        self.assertEqual((ab["TP"], ab["FP"], ab["FN"], ab["TN"]), (14, 10, 0, 9))
         self.assertEqual((rf["TP"], rf["FP"], rf["FN"], rf["TN"], rf["unknown"]),
-                         (11, 0, 0, 12, 0))
+                         (14, 0, 0, 19, 0))
         self.assertTrue(all(r["verdict"] == r["expect"] for r in rows))
 
 

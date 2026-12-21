@@ -23,8 +23,18 @@
 | 22_deepen_confirm.c | 8 | bounds | `a[i]` | WARNING | CONFIRMED  witness: n=11 (复现 ✓) | bug | bug | ✓ |
 | 23_uninit_branch.c | 7 | uninit | `read of x` | WARNING | - | bug | bug | ✓ |
 | 25_uninit_definite.c | 4 | uninit | `read of x` | ERROR | - | bug | bug | ✓ |
+| 26_for_continue.c | 7 | bounds | `a[i]` | SAFE | - | safe | safe | ✓ |
+| 27_do_while.c | 7 | bounds | `a[i]` | SAFE | - | safe | safe | ✓ |
+| 28_ternary_div.c | 7 | div | `10 / d` | WARNING | REFUTED | safe | safe | ✓ |
+| 29_or_guard.c | 4 | div | `10 / x` | WARNING | REFUTED | safe | safe | ✓ |
+| 30_compound_mod.c | 8 | div | `s % 2` | SAFE | - | safe | safe | ✓ |
+| 31_assert_assume.c | 5 | assert | `assert(x >= 0)` | WARNING | CONFIRMED  witness: x=-1 (复现 ✓) | bug | bug | ✓ |
+| 31_assert_assume.c | 6 | assert | `assert(x < 8)` | WARNING | CONFIRMED  witness: x=8 (复现 ✓) | bug | bug | ✓ |
+| 31_assert_assume.c | 7 | bounds | `a[x]` | SAFE | - | safe | safe | ✓ |
+| 32_array_read.c | 5 | bounds | `a[i]` | WARNING | CONFIRMED  witness: i=-1 (复现 ✓) | bug | bug | ✓ |
+| 33_nested_for.c | 8 | bounds | `a[j]` | SAFE | - | safe | safe | ✓ |
 
 | 配置 | TP | FP | FN | TN | Unknown | 精确率 | 召回率 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 仅抽象解释（不做 SMT 精化） | 11 | 8 | 0 | 4 | 0 | 0.579 | 1.000 |
-| 抽象解释 + SMT 精化 | 11 | 0 | 0 | 12 | 0 | 1.000 | 1.000 |
+| 仅抽象解释（不做 SMT 精化） | 14 | 10 | 0 | 9 | 0 | 0.583 | 1.000 |
+| 抽象解释 + SMT 精化 | 14 | 0 | 0 | 19 | 0 | 1.000 | 1.000 |
