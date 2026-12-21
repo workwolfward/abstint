@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "abstint"
+version = "0.2.0"
+description = "AbstInt: interval abstract interpreter with SMT refinement for a C subset"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["pycparser>=3.0", "z3-solver>=4.12"]
+
+[project.scripts]
+abstint = "abstint.cli:main"
+
+[tool.setuptools]
+packages = ["abstint"]

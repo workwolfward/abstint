@@ -16,8 +16,11 @@
 | 15_assert_relational.c | 4 | assert | `assert((x - y) == 0)` | WARNING | REFUTED | safe | safe | ✓ |
 | 16_short_circuit.c | 3 | div | `10 / x` | WARNING | REFUTED | safe | safe | ✓ |
 | 17_definite_div.c | 5 | div | `x / 0` | ERROR | CONFIRMED  witness: (无输入参数) (复现 ✓) | bug | bug | ✓ |
+| 18_call_bug.c | 3 | div | `10 / v` | WARNING | CONFIRMED  witness: x=1 (复现 ✓) | bug | bug | ✓ |
+| 19_call_safe.c | 7 | bounds | `a[i]` | SAFE | - | safe | safe | ✓ |
+| 20_call_fp.c | 4 | assert | `assert((x - y) == 0)` | WARNING | REFUTED | safe | safe | ✓ |
 
 | 配置 | TP | FP | FN | TN | Unknown | 精确率 | 召回率 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 仅抽象解释（不做 SMT 精化） | 7 | 6 | 0 | 3 | 0 | 0.538 | 1.000 |
-| 抽象解释 + SMT 精化 | 7 | 0 | 0 | 9 | 0 | 1.000 | 1.000 |
+| 仅抽象解释（不做 SMT 精化） | 8 | 7 | 0 | 4 | 0 | 0.533 | 1.000 |
+| 抽象解释 + SMT 精化 | 8 | 0 | 0 | 11 | 0 | 1.000 | 1.000 |

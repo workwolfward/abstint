@@ -13,6 +13,7 @@ from abstint.domain import Interval
 from abstint.frontend import build_cfg
 from abstint.interp import run_cfg
 from abstint.refine import refine
+from abstint.runner import analyze_source
 
 INF = D.INF
 
@@ -140,7 +141,7 @@ class RefineTests(unittest.TestCase):
         cfg, checks = self._first_check(
             "int main(int x) { int y; y = x - 1; return 10 / y; }")
         c = checks[0]
-        rr = refine(cfg, c.node, c.idx)
+        rr = refine(cfg, c.node, c.kind, c.line, c.col)
         self.assertEqual(rr.outcome, "CONFIRMED")
         self.assertEqual(rr.witness, {"x": 1})
 
@@ -149,7 +150,7 @@ class RefineTests(unittest.TestCase):
             "int main(int x, int y) { int a[10]; if (x == y && x >= 0) { a[x - y] = 1; } return 0; }")
         c = checks[0]
         self.assertEqual(c.status, "WARNING")
-        rr = refine(cfg, c.node, c.idx)
+        rr = refine(cfg, c.node, c.kind, c.line, c.col)
         self.assertEqual(rr.outcome, "REFUTED")
 
     def test_refuted_short_circuit(self):
@@ -157,7 +158,7 @@ class RefineTests(unittest.TestCase):
             "int main(int x) { if (x != 0 && 10 / x > 1) { return 1; } return 0; }")
         c = checks[0]
         self.assertEqual(c.kind, "div")
-        self.assertEqual(refine(cfg, c.node, c.idx).outcome, "REFUTED")
+        self.assertEqual(refine(cfg, c.node, c.kind, c.line, c.col).outcome, "REFUTED")
 
     def test_unknown_when_bound_too_small(self):
         cfg, checks = self._first_check(
@@ -170,10 +171,32 @@ class RefineTests(unittest.TestCase):
         res = analyze(cfg)
         c = res.checks[0]
         self.assertEqual(c.status, "WARNING")
-        rr = refine(cfg, c.node, c.idx, unroll=3)
+        rr = refine(cfg, c.node, c.kind, c.line, c.col, unroll=3)
         self.assertEqual(rr.outcome, "UNKNOWN")
-        rr = refine(cfg, c.node, c.idx, unroll=8)
+        rr = refine(cfg, c.node, c.kind, c.line, c.col, unroll=8)
         self.assertEqual(rr.outcome, "REFUTED")
+
+    def test_check_identity_uses_source_position(self):
+        """Regression: `(0 && 10/x) || (10/d > 1)` — the abstract evaluator
+        short-circuits the left `&&` and emits no check for 10/x, while the
+        symbolic one still builds a (guarded) event for it on the same line.
+        Matching by index would test the wrong check and wrongly REFUTE a real
+        bug; matching by (kind, line, col) keeps them apart."""
+        src = ("int main(int x, int y) { int d; d = x - y; "
+               "if ((0 && 10 / x) || (10 / d > 1)) { return 1; } return 0; }")
+        fr = analyze_source(src, "t.c")
+        self.assertEqual(len(fr.res.checks), 1)
+        c = fr.res.checks[0]
+        self.assertEqual(c.kind, "div")
+        self.assertEqual(c.refine, "CONFIRMED")
+        self.assertTrue(c.validated)
+
+
+class RunnerTests(unittest.TestCase):
+    def test_unsupported_operator_reports_error_not_crash(self):
+        fr = analyze_source("int main(int x) { x = x & 1; return x; }", "t.c")
+        self.assertIsNotNone(fr.error)
+        self.assertIn("&", fr.error)
 
 
 class InterpTests(unittest.TestCase):
@@ -189,15 +212,50 @@ class InterpTests(unittest.TestCase):
         self.assertEqual((events, how), ([], "returned"))
 
 
+class CallTests(unittest.TestCase):
+    def test_call_is_inlined_and_refined(self):
+        src = ("int ten_over(int v) { return 10 / v; }\n"
+               "int main(int x) { return ten_over(x - 1); }\n")
+        fr = analyze_source(src, "t.c")
+        self.assertIsNone(fr.error)
+        self.assertEqual(len(fr.res.checks), 1)
+        c = fr.res.checks[0]
+        self.assertEqual((c.kind, c.status, c.refine), ("div", "WARNING", "CONFIRMED"))
+        self.assertTrue(c.validated)
+
+    def test_call_keeps_callee_locals_apart(self):
+        src = ("int inc(int u) { return u + 1; }\n"
+               "int twice(int v) { int t; t = inc(v); return inc(t); }\n"
+               "int main(int x) { int r; int a[4]; r = twice(x); a[r] = 0; return 0; }\n")
+        fr = analyze_source(src, "t.c")
+        self.assertIsNone(fr.error)
+        c = fr.res.checks[0]
+        self.assertEqual((c.kind, c.refine), ("bounds", "CONFIRMED"))
+        self.assertTrue(c.validated)
+
+    def test_callee_array_and_loop(self):
+        src = ("int fill() { int a[4]; int i; i = 0; while (i < 4) { a[i] = i; i = i + 1; } return 0; }\n"
+               "int main() { return fill(); }\n")
+        fr = analyze_source(src, "t.c")
+        self.assertEqual([(c.kind, c.status) for c in fr.res.checks], [("bounds", "SAFE")])
+
+    def test_recursion_is_reported(self):
+        src = ("int down(int v) { return down(v - 1); }\n"
+               "int main(int x) { return down(x); }\n")
+        fr = analyze_source(src, "t.c")
+        self.assertIsNotNone(fr.error)
+        self.assertIn("call depth", fr.error)
+
+
 class BenchTests(unittest.TestCase):
     def test_bench_summary(self):
         rows, summary, problems = run_bench(
             os.path.join(ROOT, "benchmarks"), verbose=False)
         self.assertEqual(problems, [])
         ab, rf = summary["abstract"], summary["refined"]
-        self.assertEqual((ab["TP"], ab["FP"], ab["FN"], ab["TN"]), (7, 6, 0, 3))
+        self.assertEqual((ab["TP"], ab["FP"], ab["FN"], ab["TN"]), (8, 7, 0, 4))
         self.assertEqual((rf["TP"], rf["FP"], rf["FN"], rf["TN"], rf["unknown"]),
-                         (7, 0, 0, 9, 0))
+                         (8, 0, 0, 11, 0))
         self.assertTrue(all(r["verdict"] == r["expect"] for r in rows))
 
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import heapq
+import re
 from dataclasses import dataclass
 
 from pycparser import c_ast, c_generator
@@ -17,6 +18,15 @@ _SWAP = {"<": ">", "<=": ">=", ">": "<", ">=": "<=", "==": "==", "!=": "!="}
 def _line(e, default=0) -> int:
     c = getattr(e, "coord", None)
     return c.line if c is not None else default
+
+
+def _pos(e, default_line=0) -> tuple[int, int]:
+    """(line, column) of an AST node; used to identify a check across the
+    abstract and the symbolic evaluator."""
+    c = getattr(e, "coord", None)
+    if c is None:
+        return (default_line, 0)
+    return (c.line, c.column)
 
 
 def truth3(iv: Interval):
@@ -40,6 +50,7 @@ class Check:
     desc: str
     status: str      # 'SAFE' | 'WARNING' | 'ERROR'
     evidence: str
+    col: int = 0     # source column: identifies the check across evaluators
     refine: str = ""              # '' | 'CONFIRMED' | 'REFUTED' | 'UNKNOWN'
     witness: dict | None = None   # input values of the entry function
     validated: bool | None = None
@@ -63,9 +74,10 @@ class CheckCollector:
         self.node = node
         self.items: list[Check] = []
 
-    def add(self, kind, line, desc, status, evidence):
+    def add(self, kind, line, desc, status, evidence, col=0):
         self.items.append(Check(node=self.node, idx=len(self.items), kind=kind,
-                                line=line, desc=desc, status=status, evidence=evidence))
+                                line=line, desc=desc, status=status, evidence=evidence,
+                                col=col))
 
 
 # ------------------------------------------------------------------ env ops
@@ -117,9 +129,11 @@ class Evaluator:
 
     def text(self, e) -> str:
         try:
-            return " ".join(self._gen.visit(e).split())
+            t = " ".join(self._gen.visit(e).split())
         except Exception:
             return "<expr>"
+        # hide the inlining prefix `fname#N$` of renamed callee locals
+        return re.sub(r"[A-Za-z_$][\w$]*#\d+\$", "", t)
 
     # ---------------- abstract evaluation ----------------
     def eval(self, e, env, ck=None) -> Interval:
@@ -164,7 +178,8 @@ class Evaluator:
             if not isinstance(e.name, c_ast.ID) or e.name.name not in self.cfg.arrays:
                 raise Unsupported("subscript of unknown array")
             idxv = self.eval(e.subscript, env, ck)
-            self._bounds_check(e.name.name, idxv, self.text(e.subscript), _line(e), ck)
+            ln, col = _pos(e)
+            self._bounds_check(e.name.name, idxv, self.text(e.subscript), ln, ck, col=col)
             return Interval.top()
         raise Unsupported("expression %s" % type(e).__name__)
 
@@ -219,7 +234,8 @@ class Evaluator:
                     status = "ERROR"
                 else:
                     status = "WARNING"
-                ck.add("div", _line(e), self.text(e), status, "divisor ∈ %s" % r)
+                ln, col = _pos(e)
+                ck.add("div", ln, self.text(e), status, "divisor ∈ %s" % r, col=col)
             return D.div(l, r) if op == "/" else D.mod(l, r)
         if op in ("<", "<=", ">", ">=", "==", "!="):
             t = D.cmp_truth(op, l, r)
@@ -230,7 +246,7 @@ class Evaluator:
             return Interval(0, 1)
         raise Unsupported("binary operator %r" % op)
 
-    def _bounds_check(self, arr, idxv, desc, line, ck):
+    def _bounds_check(self, arr, idxv, desc, line, ck, col=0):
         if ck is None:
             return
         size = self.cfg.arrays[arr]
@@ -241,8 +257,9 @@ class Evaluator:
             status = "ERROR"
         else:
             status = "WARNING"
-        ck.add("bounds", line, "%s[%s]" % (arr, desc), status,
-               "index ∈ %s, valid [0, %d]" % (idxv, size - 1))
+        pretty = re.sub(r"^[A-Za-z_$][\w$]*#\d+\$", "", arr)
+        ck.add("bounds", line, "%s[%s]" % (pretty, desc), status,
+               "index ∈ %s, valid [0, %d]" % (idxv, size - 1), col=col)
 
     # ---------------- condition refinement ----------------
     def linear(self, e):
@@ -385,7 +402,8 @@ class Evaluator:
             return env2
         if st.kind == "assign_array":
             idxv = self.eval(st.index, env, ck)
-            self._bounds_check(st.arr, idxv, self.text(st.index), _line(st.index), ck)
+            ln, col = _pos(st.index)
+            self._bounds_check(st.arr, idxv, self.text(st.index), ln, ck, col=col)
             val = self.eval(st.expr, env, ck)
             if idxv.is_bottom() or val.is_bottom():
                 return None
@@ -406,7 +424,8 @@ class Evaluator:
                     status, ev = "ERROR", "always false"
                 else:
                     status, ev = "WARNING", "may be false"
-                ck.add("assert", st.line, "assert(%s)" % self.text(st.expr), status, ev)
+                ln, col = _pos(st.expr, st.line)
+                ck.add("assert", ln, "assert(%s)" % self.text(st.expr), status, ev, col=col)
             return pass_env
         if st.kind == "guard":
             if ck is not None and st.expr is not None:

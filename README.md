@@ -22,8 +22,11 @@ pip install -r requirements.txt      # 依赖：pycparser, z3-solver；Python �
 python -m abstint check benchmarks/09_fp_relational_index.c   # 分析单个文件
 python -m abstint bench benchmarks                            # 跑基准集并打印混淆矩阵
 python -m abstint bench benchmarks --md docs/bench_results.md # 重新生成评测报告
-python -m unittest discover -v                                # 21 个单元测试
+python -m unittest discover -v                                # 27 个单元测试
+python tools/fuzz_soundness.py --n 100                        # 随机程序 + 具体执行对拍
 ```
+
+也可以 `pip install -e .` 之后直接用 `abstint check …` 命令。
 
 `check` 的输出示例（误报被 SMT 排除）：
 
@@ -43,30 +46,35 @@ benchmarks/05_bug_div_loop.c
 
 ## 评测结果
 
-17 个带真值标注的基准程序，共 16 个检查点（7 个真 bug、9 个安全点）：
+20 个带真值标注的基准程序（含 3 个函数调用），共 19 个检查点（8 个真 bug、11 个安全点）：
 
 | 配置 | TP | FP | FN | TN | Unknown | 精确率 | 召回率 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 仅抽象解释 | 7 | 6 | 0 | 3 | 0 | 0.538 | 1.000 |
-| 抽象解释 + SMT 精化 | 7 | 0 | 0 | 9 | 0 | 1.000 | 1.000 |
+| 仅抽象解释 | 8 | 7 | 0 | 4 | 0 | 0.533 | 1.000 |
+| 抽象解释 + SMT 精化 | 8 | 0 | 0 | 11 | 0 | 1.000 | 1.000 |
 
-SMT 精化把 6 个误报全部排除（关系型 4、非线性 1、短路语义 1），7 个真 bug 全部给出 witness
-并由具体解释器复现，整轮耗时约 0.7 秒。逐项表格见 [docs/bench_results.md](docs/bench_results.md)。
+SMT 精化把 7 个误报全部排除（关系型 5、非线性 1、短路语义 1），8 个真 bug 全部给出 witness
+并由具体解释器复现，整轮耗时约 0.8 秒。逐项表格见 [docs/bench_results.md](docs/bench_results.md)。
+
+随机对拍（`tools/fuzz_soundness.py`，200 个随机程序 × 81 组输入）：`SAFE`/`REFUTED` 结论与
+具体执行零冲突，全部 `CONFIRMED` 的 witness 均可复现。
 
 ## 仓库结构
 
 ```
 abstint/
-  domain.py     区间-domain：格运算、区间算术、阈值 widening、narrowing
-  frontend.py   pycparser AST → CFG（去掉注释、保留行号；if/while/for/do-while/break/continue）
+  domain.py     区间域：格运算、区间算术、阈值 widening、narrowing
+  frontend.py   pycparser AST → CFG（去注释保留行号；if/while/for/do-while/break/continue；
+                非递归函数调用内联，被调函数局部变量按调用点重命名）
   analysis.py   抽象求值、条件精化、转移函数、RPO 工作表不动点、检查收集
   refine.py     z3 有界符号探索（路径条件 + 短路 guard + C 截断除法编码）
   interp.py     CFG 上的具体解释器（复现 witness）
   bench.py      带标注基准的批跑 + 混淆矩阵 + Markdown 报告
   runner.py     check 流程编排
   cli.py        命令行入口（python -m abstint check/bench）
-benchmarks/     17 个带 `//@ expect: safe|bug` 标注的基准程序
-tests/          单元测试（python -m unittest）
+benchmarks/     20 个带 `//@ expect: safe|bug` 标注的基准程序
+tests/          27 个单元测试（python -m unittest）
+tools/          fuzz_soundness.py：随机程序 + 具体解释器对拍
 docs/           自动生成的评测结果
 ```
 
@@ -75,8 +83,11 @@ docs/           自动生成的评测结果
 - `int` 标量、一维定长数组 `int a[N];`（只做下标越界检查，不建模元素间关系）
 - 赋值、复合赋值、`++/--`；`if/else`、`while`、`for`、`do-while`、`break/continue`、`return`
 - `assert(expr)`；算术 `+ - * / %`、比较、`&& || !`、三目 `?:`、强制类型转换
+- **函数调用**（用户自定义函数，非递归）：`x = f(...);`、`f(...);`、`return f(...);`
+  （内联展开；递归会触发调用深度上限并报错）
 - 入口函数 `main` 的 `int` 参数即输入（`--entry` 可改）
-- 不支持：其它函数调用、指针、位运算、全局变量、`switch`、数组初始化器
+- 不支持：递归、函数调用出现在一般表达式/条件里（`if (f(x) > 0)`）、指针、位运算、
+  全局变量、`switch`、数组初始化器、数组参数
 
 ## 局限性
 
@@ -84,7 +95,7 @@ docs/           自动生成的评测结果
   `REFUTED` 的含义是"展开界内所有可行路径均已穷尽且无违反"；循环可能超出界时结果为 `UNKNOWN`。
 - 区间域是非关系域：涉及 `x == y`、`a + b <= c` 这类相关性的安全性质只能交给 SMT 精化。
 - 整数按数学整数处理（不建模溢出）；数组元素读在具体解释器里默认视为 0。
-- 仅支持单函数，无过程间分析。
+- 过程间只做内联：递归不支持，调用点数量多时 CFG 会线性膨胀。
 
 ## License
 

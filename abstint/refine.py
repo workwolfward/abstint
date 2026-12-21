@@ -25,9 +25,12 @@ class RefineResult:
     states: int = 0
 
 
-def _line(e, default=0) -> int:
+def _pos(e, default_line=0) -> tuple[int, int]:
+    """(line, column) of an AST node — the identity of a check event."""
     c = getattr(e, "coord", None)
-    return c.line if c is not None else default
+    if c is None:
+        return (default_line, 0)
+    return (c.line, c.column)
 
 
 def c_div(a, b):
@@ -58,8 +61,8 @@ class SymEval:
     def _guard(checks, g):
         if g is None:
             return checks
-        return [(k, ln, v, g if gd is None else z3.And(gd, g))
-                for (k, ln, v, gd) in checks]
+        return [(k, ln, col, v, g if gd is None else z3.And(gd, g))
+                for (k, ln, col, v, gd) in checks]
 
     def eval(self, e, env):
         """Returns (z3 Int expression, [check events])."""
@@ -97,7 +100,8 @@ class SymEval:
             size = self.cfg.arrays[arr]
             iv, ck = self.eval(e.subscript, env)
             viol = z3.Or(iv < 0, iv >= size)
-            return self._fresh_var("arr"), ck + [("bounds", _line(e), viol, None)]
+            ln, col = _pos(e)
+            return self._fresh_var("arr"), ck + [("bounds", ln, col, viol, None)]
         raise Unsupported("expression %s" % type(e).__name__)
 
     def _eval_bin(self, e, env):
@@ -124,10 +128,12 @@ class SymEval:
         if op == "*":
             return lv * rv, checks
         if op == "/":
-            checks = checks + [("div", _line(e), rv == 0, None)]
+            ln, col = _pos(e)
+            checks = checks + [("div", ln, col, rv == 0, None)]
             return c_div(lv, rv), checks
         if op == "%":
-            checks = checks + [("div", _line(e), rv == 0, None)]
+            ln, col = _pos(e)
+            checks = checks + [("div", ln, col, rv == 0, None)]
             return c_mod(lv, rv), checks
         if op == "<":
             return z3.If(lv < rv, 1, 0), checks
@@ -190,9 +196,11 @@ def _solve(expr, want_model=False):
     return "unknown", None
 
 
-def refine(cfg: CFG, target_node: int, target_idx: int, unroll: int = 8,
+def refine(cfg: CFG, target_node: int, target_kind: str, target_line: int,
+           target_col: int, unroll: int = 8,
            max_states: int = 20000, max_depth: int = 4000) -> RefineResult:
-    """Search for a violation of check (target_node, target_idx)."""
+    """Search for a violation of the check identified by (target_node,
+    target_kind, target_line, target_col)."""
     se = SymEval(cfg)
     init_env = {v: z3.Int(v) for v in cfg.vars}
     init_pc = z3.BoolVal(True)
@@ -208,12 +216,20 @@ def refine(cfg: CFG, target_node: int, target_idx: int, unroll: int = 8,
         return w
 
     def test_target(pc, checks):
-        kind, line, viol, guard = checks[target_idx]
-        conj = z3.And(pc, viol) if guard is None else z3.And(pc, z3.And(guard, viol))
-        st, m = _solve(conj, want_model=True)
-        if st == "sat":
-            return witness_from(m), True
-        return None, st == "unknown"
+        """Returns (witness, solver_unknown, found_event)."""
+        found = False
+        unk = False
+        for (kind, line, col, viol, guard) in checks:
+            if (kind, line, col) != (target_kind, target_line, target_col):
+                continue
+            found = True
+            conj = z3.And(pc, viol) if guard is None else z3.And(pc, z3.And(guard, viol))
+            st, m = _solve(conj, want_model=True)
+            if st == "sat":
+                return witness_from(m), False, True
+            if st == "unknown":
+                unk = True
+        return None, unk, found
 
     stack = [(cfg.entry, init_env, init_pc, {cfg.entry: 1}, 0)]
     states = 0
@@ -244,10 +260,12 @@ def refine(cfg: CFG, target_node: int, target_idx: int, unroll: int = 8,
         if st.kind == "guard":
             b, checks = se.sym_bool(st.expr, env)
             if node == target_node:
-                w, unk = test_target(pc, checks)
+                w, unk, found = test_target(pc, checks)
                 if w is not None:
                     return RefineResult("CONFIRMED", w, "violating path found", states)
                 solver_unknown |= unk
+                if not found:
+                    solver_unknown = True  # check not found in symbolic encoding
             for (v, cond) in cfg.succs[node]:
                 truth = cond[1] if cond is not None else True
                 pc2 = z3.And(pc, b if truth else z3.Not(b))
@@ -262,10 +280,12 @@ def refine(cfg: CFG, target_node: int, target_idx: int, unroll: int = 8,
         if st.kind == "assign":
             val, checks = se.eval(st.expr, env)
             if node == target_node:
-                w, unk = test_target(pc, checks)
+                w, unk, found = test_target(pc, checks)
                 if w is not None:
                     return RefineResult("CONFIRMED", w, "violating path found", states)
                 solver_unknown |= unk
+                if not found:
+                    solver_unknown = True  # check not found in symbolic encoding
             env2 = dict(env)
             env2[st.var] = val
             for (v, cond) in cfg.succs[node]:
@@ -275,10 +295,12 @@ def refine(cfg: CFG, target_node: int, target_idx: int, unroll: int = 8,
         if st.kind == "eval":
             _v, checks = se.eval(st.expr, env)
             if node == target_node:
-                w, unk = test_target(pc, checks)
+                w, unk, found = test_target(pc, checks)
                 if w is not None:
                     return RefineResult("CONFIRMED", w, "violating path found", states)
                 solver_unknown |= unk
+                if not found:
+                    solver_unknown = True  # check not found in symbolic encoding
             for (v, cond) in cfg.succs[node]:
                 push(v, env, pc, visits, depth)
             continue
@@ -286,26 +308,32 @@ def refine(cfg: CFG, target_node: int, target_idx: int, unroll: int = 8,
         if st.kind == "assign_array":
             idxv, ck1 = se.eval(st.index, env)
             size = cfg.arrays[st.arr]
-            checks = ck1 + [("bounds", _line(st.index), z3.Or(idxv < 0, idxv >= size), None)]
+            ln, col = _pos(st.index)
+            checks = ck1 + [("bounds", ln, col, z3.Or(idxv < 0, idxv >= size), None)]
             _val, ck2 = se.eval(st.expr, env)
             checks = checks + ck2
             if node == target_node:
-                w, unk = test_target(pc, checks)
+                w, unk, found = test_target(pc, checks)
                 if w is not None:
                     return RefineResult("CONFIRMED", w, "violating path found", states)
                 solver_unknown |= unk
+                if not found:
+                    solver_unknown = True  # check not found in symbolic encoding
             for (v, cond) in cfg.succs[node]:
                 push(v, env, pc, visits, depth)
             continue
 
         if st.kind == "assert":
             b, ck1 = se.sym_bool(st.expr, env)
-            checks = ck1 + [("assert", st.line, z3.Not(b), None)]
+            ln, col = _pos(st.expr, st.line)
+            checks = ck1 + [("assert", ln, col, z3.Not(b), None)]
             if node == target_node:
-                w, unk = test_target(pc, checks)
+                w, unk, found = test_target(pc, checks)
                 if w is not None:
                     return RefineResult("CONFIRMED", w, "violating path found", states)
                 solver_unknown |= unk
+                if not found:
+                    solver_unknown = True  # check not found in symbolic encoding
             # an assert that passes falls through
             for (v, cond) in cfg.succs[node]:
                 push(v, env, pc, visits, depth)
@@ -315,10 +343,12 @@ def refine(cfg: CFG, target_node: int, target_idx: int, unroll: int = 8,
             if st.expr is not None:
                 _v, checks = se.eval(st.expr, env)
                 if node == target_node:
-                    w, unk = test_target(pc, checks)
+                    w, unk, found = test_target(pc, checks)
                     if w is not None:
                         return RefineResult("CONFIRMED", w, "violating path found", states)
                     solver_unknown |= unk
+                    if not found:
+                        solver_unknown = True
             continue
 
         # skip

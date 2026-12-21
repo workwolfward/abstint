@@ -1,6 +1,7 @@
 """Front end: pycparser AST -> control flow graph over a small C subset."""
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 
 from pycparser import c_parser, c_ast
@@ -49,12 +50,22 @@ def parse_int(text: str) -> int:
 
 
 class _Builder:
-    def __init__(self):
+    def __init__(self, funcs=None, arrays=None, vars_extra=None, constants=None,
+                 max_inline: int = 3):
         self.nodes: dict[int, Stmt] = {}
         self.succs: dict[int, list] = {}
         self.next_id = 0
         self.break_stack: list[int] = []
         self.continue_stack: list[int] = []
+        # interprocedural support: non-recursive calls are inlined
+        self.funcs = funcs or {}          # name -> FuncDef
+        self.arrays = dict(arrays or {})  # name -> size (extended by inlined callees)
+        self.vars_extra: list[str] = list(vars_extra or [])
+        self.constants_extra: list[int] = list(constants or [])
+        self.max_inline = max_inline
+        self.call_counter = 0
+        self.inline_stack: list[str] = []
+        self.ret_stack: list = []         # (continuation node, result variable | None)
 
     # ------------------------------------------------------------ plumbing
     def new_node(self, kind: str, **kw) -> int:
@@ -106,8 +117,7 @@ class _Builder:
         if isinstance(node, c_ast.DoWhile):
             return self.build_dowhile(node)
         if isinstance(node, c_ast.Return):
-            n = self.new_node("return", expr=node.expr, line=_line(node))
-            return n, []
+            return self.build_return(node)
         if isinstance(node, c_ast.Break):
             n = self.new_node("skip", line=_line(node))
             if not self.break_stack:
@@ -152,7 +162,7 @@ class _Builder:
                     raise Unsupported("assert expects one argument")
                 n = self.new_node("assert", expr=args[0], line=line)
                 return n, [(n, None)]
-            raise Unsupported("function call to %r" % (name,))
+            return self.build_call(expr, line, result_var=None)
         if isinstance(expr, c_ast.Assignment):
             return self.build_assignment(expr, line)
         if isinstance(expr, c_ast.UnaryOp) and expr.op in ("p++", "p--", "++", "--"):
@@ -172,6 +182,8 @@ class _Builder:
         op = expr.op
         lv, rv = expr.lvalue, expr.rvalue
         if isinstance(lv, c_ast.ID):
+            if op == "=" and isinstance(rv, c_ast.FuncCall):
+                return self.build_call(rv, line, result_var=lv.name)
             if op != "=":
                 rv = c_ast.BinaryOp(op=op[:-1], left=c_ast.ID(name=lv.name), right=rv,
                                     coord=getattr(expr, "coord", None))
@@ -182,6 +194,100 @@ class _Builder:
                               expr=rv, line=line)
             return n, [(n, None)]
         raise Unsupported("assignment form %s" % op)
+
+    # ------------------------------------------------------------ calls
+    def build_return(self, node):
+        line = _line(node)
+        if self.ret_stack:
+            # a `return` inside an inlined callee: assign the result and jump
+            # to the continuation node created by build_call
+            cont, ret_var = self.ret_stack[-1]
+            if node.expr is None:
+                n = self.new_node("skip", line=line)
+                self.edge(n, cont)
+                return n, []
+            if isinstance(node.expr, c_ast.FuncCall):
+                e, x = self.build_call(node.expr, line, result_var=ret_var)
+                self.connect(x, cont)
+                return e, []
+            if ret_var is not None:
+                n = self.new_node("assign", var=ret_var, expr=node.expr, line=line)
+            else:
+                n = self.new_node("eval", expr=node.expr, line=line)
+            s = self.new_node("skip", line=line)
+            self.edge(n, s)
+            self.edge(s, cont)
+            return n, []
+        # real return of the entry function
+        if node.expr is not None and isinstance(node.expr, c_ast.FuncCall):
+            self.call_counter += 1
+            tmp = "$ret%d" % self.call_counter
+            self.vars_extra.append(tmp)
+            e, x = self.build_call(node.expr, line, result_var=tmp)
+            r = self.new_node("return", expr=c_ast.ID(name=tmp), line=line)
+            self.connect(x, r)
+            return e, []
+        n = self.new_node("return", expr=node.expr, line=line)
+        return n, []
+
+    def build_call(self, call, line, result_var=None):
+        """Inline a call to a user-defined function.
+
+        Callee locals/params are renamed with a per-call prefix; the callee's
+        `return` statements become assignments to `result_var` followed by a
+        jump to the continuation node.  Recursion hits `max_inline` and is
+        rejected with Unsupported."""
+        fname = call.name.name if isinstance(call.name, c_ast.ID) else None
+        if fname is None or fname not in self.funcs:
+            raise Unsupported("call to undefined function %r" % (fname,))
+        if len(self.inline_stack) >= self.max_inline:
+            raise Unsupported("call depth limit %d exceeded (recursion is not supported)"
+                              % self.max_inline)
+        fn = self.funcs[fname]
+        fdecl = fn.decl.type
+        cparams: list[str] = []
+        if isinstance(fdecl, c_ast.FuncDecl) and fdecl.args is not None:
+            cparams = [p.name for p in (fdecl.args.params or []) if isinstance(p, c_ast.Decl)]
+        args = call.args.exprs if call.args is not None else []
+        if len(args) != len(cparams):
+            raise Unsupported("call to %s: expected %d arguments, got %d"
+                              % (fname, len(cparams), len(args)))
+
+        self.call_counter += 1
+        prefix = "%s#%d$" % (fname, self.call_counter)
+        body = copy.deepcopy(fn.body)
+        c_vars, c_arrays, c_consts = _collect(body, cparams)
+        mapping = {nm: prefix + nm for nm in set(c_vars) | set(cparams) | set(c_arrays)}
+        for v in c_vars:
+            if v not in self.vars_extra:
+                self.vars_extra.append(v if v in cparams else mapping[v])
+        for a_name, size in c_arrays.items():
+            self.arrays[mapping[a_name]] = size
+        self.constants_extra.extend(c_consts)
+        _rename_ids(body, mapping)
+
+        # caller-side argument assignments (arg exprs still use caller names)
+        entry = None
+        prev_exits = None
+        for p, arg in zip(cparams, args):
+            n = self.new_node("assign", var=mapping[p], expr=arg, line=line)
+            if entry is None:
+                entry = n
+            else:
+                self.connect(prev_exits, n)
+            prev_exits = [(n, None)]
+        cont = self.new_node("skip", line=line)
+        self.ret_stack.append((cont, result_var))
+        self.inline_stack.append(fname)
+        body_entry, body_exits = self.build_block(body.block_items or [], _line(body))
+        self.inline_stack.pop()
+        self.ret_stack.pop()
+        if entry is None:
+            entry = body_entry
+        else:
+            self.connect(prev_exits, body_entry)
+        self.connect(body_exits, cont)   # falling off the end acts like return
+        return entry, [(cont, None)]
 
     def build_if(self, node):
         g = self.new_node("guard", expr=node.cond, line=_line(node))
@@ -280,6 +386,17 @@ def _walk(node):
         yield from _walk(child)
 
 
+def _rename_ids(node, mapping):
+    """Rename every ID / Decl name in a (deep-copied) AST subtree in place."""
+    for n in _walk(node):
+        if isinstance(n, c_ast.ID):
+            if n.name in mapping:
+                n.name = mapping[n.name]
+        elif isinstance(n, c_ast.Decl):
+            if n.name in mapping:
+                n.name = mapping[n.name]
+
+
 def _collect(cfg_body, params):
     vars_: list[str] = list(params)
     arrays: dict[str, int] = {}
@@ -364,8 +481,14 @@ def build_cfg(source: str, filename: str = "<input>", entry: str = "main") -> CF
     body = target.body
     vars_, arrays, consts = _collect(body, params)
 
-    b = _Builder()
+    func_map = {f.decl.name: f for f in funcs}
+    b = _Builder(funcs=func_map, arrays=arrays, constants=consts)
     entry_node, _exits = b.build_block(body.block_items or [], _line(body))
+    all_vars = list(vars_)
+    for v in b.vars_extra:
+        if v not in all_vars:
+            all_vars.append(v)
     return CFG(nodes=b.nodes, succs=b.succs, entry=entry_node, params=params,
-               vars=vars_, arrays=arrays, constants=consts,
+               vars=all_vars, arrays=b.arrays,
+               constants=consts + b.constants_extra,
                filename=filename, func_name=entry)
