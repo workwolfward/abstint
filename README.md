@@ -1,0 +1,91 @@
+# AbstInt
+
+**基于抽象解释与 SMT 精化的 C 程序内存安全检查器**（北京大学《软件分析技术》2026 秋 · 自选项目）
+
+AbstInt 对一个 C 语言子集做两层分析：
+
+1. **抽象解释**：用区间抽象域 + 阈值加宽 / 变窄求不动点，检查**数组越界**、**除零**和 **`assert`**，
+   能证明安全的直接判 `SAFE`；
+2. **SMT 精化**：对无法判定的告警做**有界符号探索**（符号执行 + Z3 判定可行性）：
+   找到违反路径 → `CONFIRMED` 并给出具体输入（witness，可用内置具体解释器复现）；
+   穷尽所有可行路径仍无违反 → `REFUTED`，把误报划掉；符号展开被截断 → `UNKNOWN`。
+
+一句话：**区间分析负责快速粗筛，Z3 负责精确排除误报或给出反例。**
+
+完整设计见 **[REPORT.md](REPORT.md)**，逐项评测结果见 [docs/bench_results.md](docs/bench_results.md)。
+
+## 快速开始
+
+```bash
+pip install -r requirements.txt      # 依赖：pycparser, z3-solver；Python ≥ 3.10
+
+python -m abstint check benchmarks/09_fp_relational_index.c   # 分析单个文件
+python -m abstint bench benchmarks                            # 跑基准集并打印混淆矩阵
+python -m abstint bench benchmarks --md docs/bench_results.md # 重新生成评测报告
+python -m unittest discover -v                                # 21 个单元测试
+```
+
+`check` 的输出示例（误报被 SMT 排除）：
+
+```
+benchmarks/09_fp_relational_index.c
+  L7    bounds  WARNING   a[k]   | index ∈ [-inf, +inf], valid [0, 9]
+        -> SMT: REFUTED  (no counterexample; all feasible paths explored (unroll=8))
+```
+
+真 bug 会带出 witness，并注明是否被具体执行复现：
+
+```
+benchmarks/05_bug_div_loop.c
+  L6    div     WARNING   10 / (i - 3)   | divisor ∈ [-3, +inf]
+        -> SMT: CONFIRMED  n=4  [concrete replay: reproduced]
+```
+
+## 评测结果
+
+17 个带真值标注的基准程序，共 16 个检查点（7 个真 bug、9 个安全点）：
+
+| 配置 | TP | FP | FN | TN | Unknown | 精确率 | 召回率 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 仅抽象解释 | 7 | 6 | 0 | 3 | 0 | 0.538 | 1.000 |
+| 抽象解释 + SMT 精化 | 7 | 0 | 0 | 9 | 0 | 1.000 | 1.000 |
+
+SMT 精化把 6 个误报全部排除（关系型 4、非线性 1、短路语义 1），7 个真 bug 全部给出 witness
+并由具体解释器复现，整轮耗时约 0.7 秒。逐项表格见 [docs/bench_results.md](docs/bench_results.md)。
+
+## 仓库结构
+
+```
+abstint/
+  domain.py     区间-domain：格运算、区间算术、阈值 widening、narrowing
+  frontend.py   pycparser AST → CFG（去掉注释、保留行号；if/while/for/do-while/break/continue）
+  analysis.py   抽象求值、条件精化、转移函数、RPO 工作表不动点、检查收集
+  refine.py     z3 有界符号探索（路径条件 + 短路 guard + C 截断除法编码）
+  interp.py     CFG 上的具体解释器（复现 witness）
+  bench.py      带标注基准的批跑 + 混淆矩阵 + Markdown 报告
+  runner.py     check 流程编排
+  cli.py        命令行入口（python -m abstint check/bench）
+benchmarks/     17 个带 `//@ expect: safe|bug` 标注的基准程序
+tests/          单元测试（python -m unittest）
+docs/           自动生成的评测结果
+```
+
+## 支持的 C 子集
+
+- `int` 标量、一维定长数组 `int a[N];`（只做下标越界检查，不建模元素间关系）
+- 赋值、复合赋值、`++/--`；`if/else`、`while`、`for`、`do-while`、`break/continue`、`return`
+- `assert(expr)`；算术 `+ - * / %`、比较、`&& || !`、三目 `?:`、强制类型转换
+- 入口函数 `main` 的 `int` 参数即输入（`--entry` 可改）
+- 不支持：其它函数调用、指针、位运算、全局变量、`switch`、数组初始化器
+
+## 局限性
+
+- **有界**：符号探索对每个 CFG 节点限制访问次数（`--unroll`，默认 8）。
+  `REFUTED` 的含义是"展开界内所有可行路径均已穷尽且无违反"；循环可能超出界时结果为 `UNKNOWN`。
+- 区间域是非关系域：涉及 `x == y`、`a + b <= c` 这类相关性的安全性质只能交给 SMT 精化。
+- 整数按数学整数处理（不建模溢出）；数组元素读在具体解释器里默认视为 0。
+- 仅支持单函数，无过程间分析。
+
+## License
+
+MIT

@@ -1,0 +1,23 @@
+| 程序 | 行 | 类型 | 检查 | 抽象解释 | 精化 | 最终判定 | 真值 | |
+|---|---:|---|---|---|---|---|---|---|
+| 01_safe_loop.c | 7 | bounds | `a[i]` | SAFE | - | safe | safe | ✓ |
+| 02_safe_div.c | 4 | div | `10 / x` | SAFE | - | safe | safe | ✓ |
+| 03_safe_loop_div.c | 6 | div | `10 / i` | SAFE | - | safe | safe | ✓ |
+| 04_bug_div.c | 5 | div | `10 / d` | WARNING | CONFIRMED  witness: x=1 (复现 ✓) | bug | bug | ✓ |
+| 05_bug_div_loop.c | 6 | div | `10 / (i - 3)` | WARNING | CONFIRMED  witness: n=4 (复现 ✓) | bug | bug | ✓ |
+| 06_bug_bounds.c | 7 | bounds | `a[i]` | WARNING | CONFIRMED  witness: x=10 (复现 ✓) | bug | bug | ✓ |
+| 07_bug_bounds_loop.c | 7 | bounds | `a[i]` | WARNING | CONFIRMED  witness: (无输入参数) (复现 ✓) | bug | bug | ✓ |
+| 08_bug_assert.c | 5 | assert | `assert(y != 0)` | WARNING | CONFIRMED  witness: x=5 (复现 ✓) | bug | bug | ✓ |
+| 09_fp_relational_index.c | 7 | bounds | `a[k]` | WARNING | REFUTED | safe | safe | ✓ |
+| 10_fp_square_div.c | 5 | div | `100 / y` | WARNING | REFUTED | safe | safe | ✓ |
+| 11_fp_relational_sum.c | 5 | bounds | `a[x + y]` | WARNING | REFUTED | safe | safe | ✓ |
+| 12_fp_loop_relational.c | 9 | bounds | `a[i]` | WARNING | REFUTED | safe | safe | ✓ |
+| 13_bug_loop_n.c | 7 | bounds | `a[i]` | WARNING | CONFIRMED  witness: n=5 (复现 ✓) | bug | bug | ✓ |
+| 15_assert_relational.c | 4 | assert | `assert((x - y) == 0)` | WARNING | REFUTED | safe | safe | ✓ |
+| 16_short_circuit.c | 3 | div | `10 / x` | WARNING | REFUTED | safe | safe | ✓ |
+| 17_definite_div.c | 5 | div | `x / 0` | ERROR | CONFIRMED  witness: (无输入参数) (复现 ✓) | bug | bug | ✓ |
+
+| 配置 | TP | FP | FN | TN | Unknown | 精确率 | 召回率 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 仅抽象解释（不做 SMT 精化） | 7 | 6 | 0 | 3 | 0 | 0.538 | 1.000 |
+| 抽象解释 + SMT 精化 | 7 | 0 | 0 | 9 | 0 | 1.000 | 1.000 |
