@@ -366,6 +366,8 @@ def refine(cfg: CFG, target_node: int, target_kind: str, target_line: int,
                             "exploration budget exhausted (max_states/max_depth)", states, "budget")
     if trunc_limit == "unroll":
         return RefineResult("UNKNOWN", None,
-                            "exploration truncated by the unroll=%d bound" % unroll, states, "unroll")
+                            "exploration truncated by the unroll=%d bound" % unroll,
+                            states, "unroll")
     return RefineResult("REFUTED", None,
-                        "no counterexample; all feasible paths explored (unroll=%d)" % unroll, states)
+                        "no counterexample; all feasible paths explored (unroll=%d)" % unroll,
+                        states)

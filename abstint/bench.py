@@ -127,7 +127,8 @@ def format_markdown(rows, summary, problems) -> str:
         witness = ""
         if r["witness"] is not None:
             if r["witness"]:
-                witness = "  witness: " + ", ".join("%s=%d" % (k, v) for k, v in r["witness"].items())
+                pairs = ", ".join("%s=%d" % (k, v) for k, v in r["witness"].items())
+                witness = "  witness: " + pairs
             else:
                 witness = "  witness: (无输入参数)"
             if r["validated"]:

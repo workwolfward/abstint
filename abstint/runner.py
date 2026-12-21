@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from .analysis import AnalysisResult, Check, analyze
 from .frontend import CFG, Unsupported, build_cfg
 from .interp import run_cfg
-from .refine import RefineResult, refine
+from .refine import refine
 
 DEFAULT_UNROLL = 8
 DEFAULT_MAX_UNROLL = 64

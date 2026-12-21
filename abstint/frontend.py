@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from pycparser import c_parser, c_ast
 
@@ -17,7 +17,7 @@ class Unsupported(Exception):
 class Stmt:
     kind: str                      # assign | assign_array | assert | guard | return | skip
     var: str | None = None         # target variable for 'assign'
-    expr: c_ast.Node | None = None # right-hand side / condition / asserted expr
+    expr: c_ast.Node | None = None  # right-hand side / condition / asserted expr
     arr: str | None = None         # target array for 'assign_array'
     index: c_ast.Node | None = None
     line: int = 0

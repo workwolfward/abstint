@@ -147,7 +147,8 @@ class RefineTests(unittest.TestCase):
 
     def test_refuted_relational(self):
         cfg, checks = self._first_check(
-            "int main(int x, int y) { int a[10]; if (x == y && x >= 0) { a[x - y] = 1; } return 0; }")
+            "int main(int x, int y) { int a[10]; "
+            "if (x == y && x >= 0) { a[x - y] = 1; } return 0; }")
         c = checks[0]
         self.assertEqual(c.status, "WARNING")
         rr = refine(cfg, c.node, c.kind, c.line, c.col)
@@ -234,7 +235,8 @@ class CallTests(unittest.TestCase):
         self.assertTrue(c.validated)
 
     def test_callee_array_and_loop(self):
-        src = ("int fill() { int a[4]; int i; i = 0; while (i < 4) { a[i] = i; i = i + 1; } return 0; }\n"
+        src = ("int fill() { int a[4]; int i; i = 0; while (i < 4) "
+               "{ a[i] = i; i = i + 1; } return 0; }\n"
                "int main() { return fill(); }\n")
         fr = analyze_source(src, "t.c")
         self.assertEqual([(c.kind, c.status) for c in fr.res.checks], [("bounds", "SAFE")])

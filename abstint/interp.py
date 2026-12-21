@@ -60,55 +60,55 @@ def run_cfg(cfg: CFG, inputs: dict, max_steps: int = 200000):
         if isinstance(e, c_ast.BinaryOp):
             op = e.op
             if op == "&&":
-                l = ev(e.left)
-                if l is None:
+                lv = ev(e.left)
+                if lv is None:
                     return None
-                if l == 0:
+                if lv == 0:
                     return 0
-                r = ev(e.right)
-                return None if r is None else int(r != 0)
+                rv = ev(e.right)
+                return None if rv is None else int(rv != 0)
             if op == "||":
-                l = ev(e.left)
-                if l is None:
+                lv = ev(e.left)
+                if lv is None:
                     return None
-                if l != 0:
+                if lv != 0:
                     return 1
-                r = ev(e.right)
-                return None if r is None else int(r != 0)
-            l = ev(e.left)
-            if l is None:
+                rv = ev(e.right)
+                return None if rv is None else int(rv != 0)
+            lv = ev(e.left)
+            if lv is None:
                 return None
-            r = ev(e.right)
-            if r is None:
+            rv = ev(e.right)
+            if rv is None:
                 return None
             if op == "+":
-                return l + r
+                return lv + rv
             if op == "-":
-                return l - r
+                return lv - rv
             if op == "*":
-                return l * r
+                return lv * rv
             if op == "/":
-                if r == 0:
-                    events.append(Event("div", _line(e), "%d / 0" % l))
+                if rv == 0:
+                    events.append(Event("div", _line(e), "%d / 0" % lv))
                     return None
-                return _tdiv(l, r)
+                return _tdiv(lv, rv)
             if op == "%":
-                if r == 0:
-                    events.append(Event("div", _line(e), "%d %% 0" % l))
+                if rv == 0:
+                    events.append(Event("div", _line(e), "%d %% 0" % lv))
                     return None
-                return l - _tdiv(l, r) * r
+                return lv - _tdiv(lv, rv) * rv
             if op == "<":
-                return int(l < r)
+                return int(lv < rv)
             if op == "<=":
-                return int(l <= r)
+                return int(lv <= rv)
             if op == ">":
-                return int(l > r)
+                return int(lv > rv)
             if op == ">=":
-                return int(l >= r)
+                return int(lv >= rv)
             if op == "==":
-                return int(l == r)
+                return int(lv == rv)
             if op == "!=":
-                return int(l != r)
+                return int(lv != rv)
             raise NotImplementedError(op)
         if isinstance(e, c_ast.TernaryOp):
             c = ev(e.cond)

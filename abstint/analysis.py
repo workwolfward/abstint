@@ -189,59 +189,59 @@ class Evaluator:
     def _eval_bin(self, e, env, ck) -> Interval:
         op = e.op
         if op == "&&":
-            l = self.eval(e.left, env, ck)
-            tl = truth3(l)
+            lv = self.eval(e.left, env, ck)
+            tl = truth3(lv)
             if tl is False:
                 return Interval.point(0)
             env2 = env if tl is True else self.refine(env, e.left, True)
             if env2 is None:
                 return Interval.point(0)
-            r = self.eval(e.right, env2, ck)
-            tr = truth3(r)
+            rv = self.eval(e.right, env2, ck)
+            tr = truth3(rv)
             if tr is False:
                 return Interval.point(0)
             if tl is True and tr is True:
                 return Interval.point(1)
             return Interval(0, 1)
         if op == "||":
-            l = self.eval(e.left, env, ck)
-            tl = truth3(l)
+            lv = self.eval(e.left, env, ck)
+            tl = truth3(lv)
             if tl is True:
                 return Interval.point(1)
             env2 = env if tl is False else self.refine(env, e.left, False)
             if env2 is None:
                 return Interval.point(1)
-            r = self.eval(e.right, env2, ck)
-            tr = truth3(r)
+            rv = self.eval(e.right, env2, ck)
+            tr = truth3(rv)
             if tr is True:
                 return Interval.point(1)
             if tl is False and tr is False:
                 return Interval.point(0)
             return Interval(0, 1)
 
-        l = self.eval(e.left, env, ck)
-        r = self.eval(e.right, env, ck)
-        if l.is_bottom() or r.is_bottom():
+        lv = self.eval(e.left, env, ck)
+        rv = self.eval(e.right, env, ck)
+        if lv.is_bottom() or rv.is_bottom():
             return Interval.bottom()
         if op == "+":
-            return D.add(l, r)
+            return D.add(lv, rv)
         if op == "-":
-            return D.sub(l, r)
+            return D.sub(lv, rv)
         if op == "*":
-            return D.mul(l, r)
+            return D.mul(lv, rv)
         if op in ("/", "%"):
             if ck is not None:
-                if 0 not in r:
+                if 0 not in rv:
                     status = "SAFE"
-                elif r.lo == 0 and r.hi == 0:
+                elif rv.lo == 0 and rv.hi == 0:
                     status = "ERROR"
                 else:
                     status = "WARNING"
                 ln, col = _pos(e)
-                ck.add("div", ln, self.text(e), status, "divisor ∈ %s" % r, col=col)
-            return D.div(l, r) if op == "/" else D.mod(l, r)
+                ck.add("div", ln, self.text(e), status, "divisor ∈ %s" % rv, col=col)
+            return D.div(lv, rv) if op == "/" else D.mod(lv, rv)
         if op in ("<", "<=", ">", ">=", "==", "!="):
-            t = D.cmp_truth(op, l, r)
+            t = D.cmp_truth(op, lv, rv)
             if t is True:
                 return Interval.point(1)
             if t is False:

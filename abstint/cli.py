@@ -9,6 +9,7 @@ from . import __version__
 from .bench import format_markdown, run_bench
 from .runner import analyze_file
 
+
 def _fmt_witness(c) -> str:
     if c.witness is None:
         return ""
@@ -36,8 +37,8 @@ def print_result(fr, show_summary=True):
         if c.refine:
             w = _fmt_witness(c)
             extra = ("  " + w) if w else ""
-            print("        -> SMT: %s%s%s" % (c.refine, extra,
-                                               ("  (" + c.note + ")") if c.note else ""))
+            tail = ("  (" + c.note + ")") if c.note else ""
+            print("        -> SMT: %s%s%s" % (c.refine, extra, tail))
     if show_summary:
         n_safe = sum(1 for c in res.checks if c.status == "SAFE")
         n_warn = sum(1 for c in res.checks if c.status == "WARNING")

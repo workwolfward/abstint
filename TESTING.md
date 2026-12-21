@@ -27,6 +27,8 @@
 
 运行：`python -m unittest discover -v`（约 1 秒，45 个全过）。
 
+代码风格：`python -m flake8 abstint tests tools`（配置见 `setup.cfg`，当前 0 告警）。
+
 ## 3 带标准答案的测试程序（33 个）
 
 约定：每个检查点在行尾用 `//@ expect: safe|bug` 标注标准答案。`bench` 自动比对并生成逐项结果 [docs/bench_results.md](docs/bench_results.md)；还会检查"每个检查点都有标注、每条标注都对应到一个检查点"，防止漏标或虚标。
